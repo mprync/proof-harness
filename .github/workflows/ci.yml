@@ -23,7 +23,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-15]
+        include:
+          - os: ubuntu-24.04
+            parts: --only 'cargo *' --only 'check*' --only 'benchmark.test_gate*'
+          # The macOS machines of GitHub count no instructions and wake a sleeper late, so what measures time is left out.
+          - os: macos-15
+            parts: --only 'cargo [!t]*' --only 'check_[!v]*' --only 'check_values.Typed*' --only 'benchmark.test_gate.[!S]*'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -53,8 +58,17 @@ jobs:
           test "$code" = 1
       - name: Run the gate's quick parts
         run: >
-          ./ph gate --allow-missing
-          --only 'cargo *' --only 'check*' --only 'benchmark.test_gate*'
+          ./ph gate --allow-missing ${{ matrix.parts }}
           --only account --only stock --only payments --only 'call-*' --only challenge --only quote
           --only 'test_call.*' --only 'test_checkpoint*' --only 'test_direct*' --only 'test_http*'
           --only 'test_project*' --only 'test_prove*' --only 'test_rich*' --only 'test_values*'
+      - name: Show what the failed parts said
+        if: failure()
+        run: |
+          python3 - <<'END'
+          import json, pathlib
+          for path in pathlib.Path(".out/gate").glob("gate-*.json"):
+              for name, result in json.loads(path.read_text())["results"].items():
+                  if result["status"] in ("fail", "error"):
+                      print(f"::group::{name}: {result.get('reason')}", result.get("output", "")[-20000:], "::endgroup::", sep="\n")
+          END
