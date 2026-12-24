@@ -5,6 +5,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from queue import SimpleQueue
 import socket
+from socketserver import TCPServer
 import sys
 from threading import Lock, Thread
 
@@ -90,6 +91,11 @@ class Handler(BaseHTTPRequestHandler):
 class Server(ThreadingHTTPServer):
     daemon_threads = True
     request_queue_size = 128
+
+    def server_bind(self):
+        # HTTPServer would also ask for the name of this machine, which can take half a minute and is never used.
+        TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
 
     def handle_error(self, request, address):
         # A connection reset between requests carries no request to report.

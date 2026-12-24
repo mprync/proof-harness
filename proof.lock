@@ -18,7 +18,7 @@
     },
     "http": {
       "source": "plugins/http",
-      "sha256": "1d284a102164da4c12901a27efadc153cc22184a0d4cf00eba729bb097e5503b",
+      "sha256": "a4880c24d896e6935e43078b66fe254408d88c0b0f226e5f7e0fc6ca4993f807",
       "checked": 1
     },
     "line": {

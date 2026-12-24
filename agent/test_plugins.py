@@ -1,5 +1,6 @@
 """Checks that a plugin can reach anything and decide nothing, and that `plugin check` finds a bad one for the right reason."""
 from decimal import Decimal
+import importlib.util
 import io
 import json
 import os
@@ -163,6 +164,16 @@ class Bad(Folder):
         plugin = self.change()
         self.examples(plugin, values=[0.5, 1, "a"])
         self.assertIn("an example of decimal, integer, text, null", self.reason(plugin))
+
+
+class Web(unittest.TestCase):
+    def test_the_http_service_never_asks_for_the_name_of_the_machine(self):
+        # Where names are looked up slowly, that takes longer than a plugin may take to start.
+        spec = importlib.util.spec_from_file_location("web", ROOT / "plugins/http/web.py")
+        web = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(web)
+        with patch("socket.getfqdn", side_effect=AssertionError("asked")), web.Server(("127.0.0.1", 0), web.Handler) as server:
+            self.assertGreater(server.server_port, 0)
 
 
 class Contract(Folder):
