@@ -1,0 +1,9 @@
+{
+  "name": "memcached",
+  "version": "1.0.0",
+  "contract": 1,
+  "run": ["python3", "memcached.py"],
+  "parts": {
+    "database": {"engines": ["memcached"], "schemes": ["memcached"], "port": 11211, "whole": "must", "can": ["together"]}
+  }
+}

@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 372" width="960" height="372" role="img" aria-label="A rule gives every input and its expected result. Proof Harness calls the real application with each input, compares, and answers pass with a proof, fail with the first wrong input, or error when something could not be checked."><title>A rule gives every input and its expected result. Proof Harness calls the real application with each input, compares, and answers pass with a proof, fail with the first wrong input, or error when something could not be checked.</title><defs><marker id="soft" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L8 4L0 8Z" fill="#9aa4af"/></marker><marker id="main" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L8 4L0 8Z" fill="#338ced"/></marker><marker id="good" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L8 4L0 8Z" fill="#0aac23"/></marker><marker id="bad" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L8 4L0 8Z" fill="#f05a5b"/></marker></defs><style>.s{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif}.m{font-family:ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,'Liberation Mono',monospace}</style><rect x="0.5" y="0.5" width="300" height="176" rx="10" fill="#151a21" stroke="#30363d"/>
+<text x="20" y="30" class="s" font-size="15" font-weight="650" fill="#eceff3" text-anchor="start" xml:space="preserve">1  Your rule</text>
+<text x="20" y="60" class="m" font-size="13" xml:space="preserve"><tspan fill="#338ced">flow</tspan><tspan fill="#eceff3"> fee</tspan></text>
+<text x="20" y="83" class="m" font-size="13" xml:space="preserve"><tspan fill="#338ced">in</tspan><tspan fill="#eceff3">  amount 0.00..2.50</tspan></text>
+<text x="20" y="106" class="m" font-size="13" xml:space="preserve"><tspan fill="#338ced">let</tspan><tspan fill="#eceff3"> free = amount &gt;= 2.00</tspan></text>
+<text x="20" y="129" class="m" font-size="13" xml:space="preserve"><tspan fill="#338ced">out</tspan><tspan fill="#eceff3"> label = if(free,</tspan></text>
+<text x="20" y="152" class="m" font-size="13" xml:space="preserve"><tspan fill="#eceff3">            &quot;Free&quot;, &quot;Paid&quot;)</tspan></text>
+<rect x="0.5" y="194.5" width="300" height="176" rx="10" fill="#151a21" stroke="#30363d"/>
+<text x="20" y="224" class="s" font-size="15" font-weight="650" fill="#eceff3" text-anchor="start" xml:space="preserve">2  Your application</text>
+<text x="20" y="248" class="s" font-size="13" font-weight="400" fill="#9aa4af" text-anchor="start" xml:space="preserve">As it is. No package, no test code.</text>
+<rect x="20.5" y="266.5" width="84" height="30" rx="6" fill="#0d1117" stroke="#30363d"/>
+<text x="62" y="286" class="s" font-size="12" font-weight="400" fill="#eceff3" text-anchor="middle" xml:space="preserve">function</text>
+<rect x="110.5" y="266.5" width="84" height="30" rx="6" fill="#0d1117" stroke="#30363d"/>
+<text x="152" y="286" class="s" font-size="12" font-weight="400" fill="#eceff3" text-anchor="middle" xml:space="preserve">class</text>
+<rect x="200.5" y="266.5" width="84" height="30" rx="6" fill="#0d1117" stroke="#30363d"/>
+<text x="242" y="286" class="s" font-size="12" font-weight="400" fill="#eceff3" text-anchor="middle" xml:space="preserve">command</text>
+<rect x="20.5" y="306.5" width="84" height="30" rx="6" fill="#0d1117" stroke="#30363d"/>
+<text x="62" y="326" class="s" font-size="12" font-weight="400" fill="#eceff3" text-anchor="middle" xml:space="preserve">HTTP service</text>
+<rect x="110.5" y="306.5" width="84" height="30" rx="6" fill="#0d1117" stroke="#30363d"/>
+<text x="152" y="326" class="s" font-size="12" font-weight="400" fill="#eceff3" text-anchor="middle" xml:space="preserve">database</text>
+<rect x="200.5" y="306.5" width="84" height="30" rx="6" fill="#0d1117" stroke="#30363d"/>
+<text x="242" y="326" class="s" font-size="12" font-weight="400" fill="#eceff3" text-anchor="middle" xml:space="preserve">web page</text>
+<rect x="362.5" y="58.5" width="236" height="254" rx="12" fill="#14263b" stroke="#338ced"/>
+<text x="480" y="94" class="s" font-size="17" font-weight="650" fill="#eceff3" text-anchor="middle" xml:space="preserve">Proof Harness</text>
+<circle cx="390" cy="127" r="4" fill="#338ced"/>
+<text x="404" y="132" class="s" font-size="14" font-weight="400" fill="#eceff3" text-anchor="start" xml:space="preserve">lists every input</text>
+<circle cx="390" cy="161" r="4" fill="#338ced"/>
+<text x="404" y="166" class="s" font-size="14" font-weight="400" fill="#eceff3" text-anchor="start" xml:space="preserve">works out each result</text>
+<circle cx="390" cy="195" r="4" fill="#338ced"/>
+<text x="404" y="200" class="s" font-size="14" font-weight="400" fill="#eceff3" text-anchor="start" xml:space="preserve">calls the real application</text>
+<circle cx="390" cy="229" r="4" fill="#338ced"/>
+<text x="404" y="234" class="s" font-size="14" font-weight="400" fill="#eceff3" text-anchor="start" xml:space="preserve">compares every value</text>
+<circle cx="390" cy="263" r="4" fill="#338ced"/>
+<text x="404" y="268" class="s" font-size="14" font-weight="400" fill="#eceff3" text-anchor="start" xml:space="preserve">looks for late work</text>
+<path d="M301 100L358 130" stroke="#9aa4af" stroke-width="1.5" fill="none" marker-end="url(#soft)"/>
+<path d="M301 272L358 242" stroke="#9aa4af" stroke-width="1.5" fill="none" marker-end="url(#soft)"/>
+<rect x="660.5" y="10.5" width="299" height="106" rx="10" fill="#151a21" stroke="#30363d"/>
+<circle cx="683" cy="37" r="6" fill="#0aac23"/>
+<text x="698" y="42" class="m" font-size="16" font-weight="650" fill="#eceff3" text-anchor="start" xml:space="preserve">pass</text>
+<text x="677" y="70" class="s" font-size="13.5" font-weight="400" fill="#9aa4af" text-anchor="start" xml:space="preserve">Every input ran and matched.</text>
+<text x="677" y="91" class="s" font-size="13.5" font-weight="400" fill="#9aa4af" text-anchor="start" xml:space="preserve">A receipt says exactly what.</text>
+<path d="M599 130L656 63" stroke="#0aac23" stroke-width="1.5" fill="none" marker-end="url(#good)"/>
+<rect x="660.5" y="132.5" width="299" height="106" rx="10" fill="#151a21" stroke="#30363d"/>
+<circle cx="683" cy="159" r="6" fill="#f05a5b"/>
+<text x="698" y="164" class="m" font-size="16" font-weight="650" fill="#eceff3" text-anchor="start" xml:space="preserve">fail</text>
+<text x="677" y="192" class="s" font-size="13.5" font-weight="400" fill="#9aa4af" text-anchor="start" xml:space="preserve">The first wrong input, with the</text>
+<text x="677" y="213" class="s" font-size="13.5" font-weight="400" fill="#9aa4af" text-anchor="start" xml:space="preserve">expected and the actual result.</text>
+<path d="M599 185L656 185" stroke="#f05a5b" stroke-width="1.5" fill="none" marker-end="url(#bad)"/>
+<rect x="660.5" y="254.5" width="299" height="106" rx="10" fill="#151a21" stroke="#30363d"/>
+<circle cx="683" cy="281" r="6" fill="#9aa4af"/>
+<text x="698" y="286" class="m" font-size="16" font-weight="650" fill="#eceff3" text-anchor="start" xml:space="preserve">error</text>
+<text x="677" y="314" class="s" font-size="13.5" font-weight="400" fill="#9aa4af" text-anchor="start" xml:space="preserve">Something could not be checked.</text>
+<text x="677" y="335" class="s" font-size="13.5" font-weight="400" fill="#9aa4af" text-anchor="start" xml:space="preserve">It is never called a pass.</text>
+<path d="M599 240L656 307" stroke="#9aa4af" stroke-width="1.5" fill="none" marker-end="url(#soft)"/></svg>

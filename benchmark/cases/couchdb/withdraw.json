@@ -1,0 +1,19 @@
+{
+  "reuse": true,
+  "database": {
+    "server": "$ENV:PROOF_HARNESS_SERVER",
+    "engine": "couchdb",
+    "schema": ["design.json"],
+    "env": {"URL": "{url}", "NAME": "{name}"}
+  },
+  "reset": [
+    ["POST /_design/bank/_update/set/account", {"balance": "$0"}]
+  ],
+  "steps": [
+    {"together": [
+      [{"http": "POST /withdraw", "json": {"amount": "$1"}, "take": ["status"]}],
+      [{"http": "POST /withdraw", "json": {"amount": "$2"}, "take": ["status"]}]
+    ]},
+    {"read": "GET /account", "take": ["/balance"]}
+  ]
+}

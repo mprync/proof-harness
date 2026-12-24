@@ -1,0 +1,1005 @@
+// An isolated dev crate includes the application module in its own scope.
+#[allow(dead_code, unused, dropping_copy_types)]
+mod application {
+    include!(env!("PROOF_HARNESS_SOURCE"));
+
+    pub(super) fn drive() -> std::io::Result<()> {
+        use super::proof_harness::{self as rf, levels::*};
+        let mut input = rf::Input::new();
+        // PROOF_HARNESS_SETUP
+        if input.binary()? {
+            // PROOF_HARNESS_BINARY
+        }
+        input.values(|row| {
+            // PROOF_HARNESS_ROW
+        })
+    }
+}
+
+fn main() -> std::io::Result<()> {
+    application::drive()
+}
+
+#[allow(dead_code)]
+mod proof_harness {
+    use std::cell::{Cell, RefCell};
+    use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+    use std::future::Future;
+    use std::io::{self, BufRead, Read, Write};
+    use std::marker::PhantomData;
+    use std::panic::{catch_unwind, set_hook, take_hook, AssertUnwindSafe};
+    use std::sync::Arc;
+    use std::task::{Context, Poll, Wake, Waker};
+    use std::thread::{current, park, Thread};
+
+    // What the application's source declares. Debug text cannot tell a struct from an enum's variant,
+    // or an Option from an enum with a None of its own. A shape is a name and its opening bracket.
+    const STRUCTS: &[(&str, &str)] = &[PROOF_HARNESS_STRUCTS];
+    const VARIANTS: &[(&str, &str)] = &[PROOF_HARNESS_VARIANTS];
+    const FIELDS: &[(&str, &str, &str)] = &[PROOF_HARNESS_FIELDS];
+    const ENUMS: &[&str] = &[PROOF_HARNESS_ENUMS];
+    const OPTIONS: &[&str] = &[PROOF_HARNESS_OPTIONS];
+
+    /// The parts between a type's own brackets, such as `K` and `V` of a map.
+    fn parts(kind: &str) -> Vec<&str> {
+        let Some(start) = kind.find(['<', '[', '(']) else { return Vec::new() };
+        let (mut depth, mut from, mut found) = (0, start + 1, Vec::new());
+        for (i, c) in kind.char_indices().skip_while(|(i, _)| *i < start) {
+            depth += "<[(".contains(c) as i32 - ">])".contains(c) as i32;
+            if depth == 0 || depth == 1 && ",;".contains(c) {
+                found.push(kind[from..i].trim());
+                from = i + 1;
+            }
+            if depth == 0 {
+                break;
+            }
+        }
+        found
+    }
+
+    /// A type's own name, behind references and the pointers that print as what they hold.
+    fn bare(kind: &str) -> (&str, &str) {
+        let mut kind = kind.trim().trim_start_matches('&');
+        if kind.starts_with('\'') {
+            kind = kind.split_once(' ').map_or("", |(_, rest)| rest);
+        }
+        let kind = kind.trim_start_matches("mut ");
+        let name = kind.split('<').next().unwrap().rsplit("::").next().unwrap().trim();
+        match (name, parts(kind).first()) {
+            ("Box" | "Rc" | "Arc", Some(held)) => bare(held),
+            _ => (name, kind),
+        }
+    }
+
+    /// Numbers keep the text they arrived in, so decimals stay exact.
+    #[derive(Clone, Debug, PartialEq)]
+    pub enum Json {
+        Null,
+        Bool(bool),
+        Number(String),
+        Text(String),
+        List(Vec<Json>),
+        Map(Vec<(String, Json)>),
+    }
+
+    pub fn stop(reason: impl std::fmt::Display) -> ! {
+        panic!("Proof Harness: {reason}")
+    }
+
+    pub fn map<const N: usize>(fields: [(&str, Json); N]) -> Json {
+        Json::Map(fields.map(|(name, value)| (name.into(), value)).into())
+    }
+
+    pub fn returned(value: Json) -> Json {
+        map([("$return", value)])
+    }
+
+    fn unsupported(kind: &str, text: &str) -> Json {
+        map([("$unsupported", Json::Text(format!("{kind}: {text}")))])
+    }
+
+    fn raised(name: String, message: String) -> Json {
+        map([("$raised", Json::Text(name)), ("message", Json::Text(message))])
+    }
+
+    fn is_number(text: &str) -> bool {
+        let (whole, part) = text.split_once('.').unwrap_or((text, "0"));
+        let whole = whole.strip_prefix('-').unwrap_or(whole);
+        let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+        digits(whole) && digits(part) && (whole == "0" || !whole.starts_with('0'))
+    }
+
+    /// Debug writes a large or small float with an exponent, and the engine a number of more than 38 digits.
+    fn plain(text: &str) -> Option<String> {
+        let Some((number, power)) = text.split_once('e') else { return is_number(text).then(|| text.into()) };
+        let power: i32 = power.parse().ok()?;
+        let (sign, number) = number.strip_prefix('-').map_or(("", number), |rest| ("-", rest));
+        let (whole, part) = number.split_once('.').unwrap_or((number, ""));
+        let (digits, point) = (format!("{whole}{part}"), whole.len() as i32 + power);
+        let text = if point <= 0 {
+            format!("{sign}0.{}{digits}", "0".repeat(-point as usize))
+        } else {
+            let digits = format!("{digits:0<width$}", width = point as usize);
+            let (whole, part) = digits.split_at(point as usize);
+            format!("{sign}{whole}.{}", if part.is_empty() { "0" } else { part })
+        };
+        is_number(&text).then_some(text)
+    }
+
+    /// An application's own map. No key may be lost, or pass for a mark that this caller writes.
+    fn object(fields: Vec<(String, Json)>) -> Json {
+        let mut seen = HashSet::new();
+        if let Some((name, _)) = fields.iter().find(|(name, _)| !seen.insert(name)) {
+            return unsupported("map", &format!("two keys are written as {name}"));
+        }
+        match &fields[..] {
+            [(name, Json::Text(_))] if matches!(name.as_str(), "$decimal" | "$text" | "$unsupported") => {
+                unsupported("object", &format!("the key {name}"))
+            }
+            _ => Json::Map(fields),
+        }
+    }
+
+    /// A set without an order of its own is sorted by the JSON text of its items.
+    fn sorted(mut items: Vec<Json>) -> Json {
+        items.sort_by_cached_key(Json::to_string);
+        Json::List(items)
+    }
+
+    /// `Some` around a null would read as `None`.
+    fn some(value: Json) -> Json {
+        if value == Json::Null { unsupported("Option", "a null inside Some") } else { value }
+    }
+
+    impl std::fmt::Display for Json {
+        fn fmt(&self, out: &mut std::fmt::Formatter) -> std::fmt::Result {
+            match self {
+                Json::Null => write!(out, "null"),
+                Json::Bool(value) => write!(out, "{value}"),
+                Json::Number(text) => write!(out, "{text}"),
+                Json::Text(text) => {
+                    write!(out, "\"")?;
+                    for c in text.chars() {
+                        match c {
+                            '"' | '\\' => write!(out, "\\{c}")?,
+                            c if c < ' ' => write!(out, "\\u{:04x}", c as u32)?,
+                            c => write!(out, "{c}")?,
+                        }
+                    }
+                    write!(out, "\"")
+                }
+                Json::List(items) => {
+                    for (i, item) in items.iter().enumerate() {
+                        write!(out, "{}{item}", if i == 0 { "[" } else { "," })?;
+                    }
+                    write!(out, "{}", if items.is_empty() { "[]" } else { "]" })
+                }
+                Json::Map(fields) => {
+                    for (i, (name, value)) in fields.iter().enumerate() {
+                        let name = Json::Text(name.clone());
+                        write!(out, "{}{name}:{value}", if i == 0 { "{" } else { "," })?;
+                    }
+                    write!(out, "{}", if fields.is_empty() { "{}" } else { "}" })
+                }
+            }
+        }
+    }
+
+    /// Reads the engine's JSON, or the text that `{:?}` writes for an application's own type.
+    struct Parser<'a> {
+        text: &'a str,
+        debug: bool,
+    }
+
+    impl Parser<'_> {
+        fn eat(&mut self, token: &str) -> bool {
+            self.text = self.text.trim_start();
+            let found = self.text.strip_prefix(token);
+            self.text = found.unwrap_or(self.text);
+            found.is_some()
+        }
+
+        fn take(&mut self) -> Option<char> {
+            let c = self.text.chars().next()?;
+            self.text = &self.text[c.len_utf8()..];
+            Some(c)
+        }
+
+        fn hex(&mut self) -> Option<u32> {
+            let (digits, rest) = if let Some(rest) = self.text.strip_prefix('{') {
+                rest.split_once('}')?
+            } else {
+                (self.text.get(..4)?, self.text.get(4..)?)
+            };
+            self.text = rest;
+            u32::from_str_radix(digits, 16).ok()
+        }
+
+        fn string(&mut self, quote: char) -> Option<String> {
+            let mut out = String::new();
+            loop {
+                match self.take()? {
+                    c if c == quote => return Some(out),
+                    '\\' => out.push(match self.take()? {
+                        'n' => '\n',
+                        't' => '\t',
+                        'r' => '\r',
+                        'b' => '\u{8}',
+                        'f' => '\u{c}',
+                        '0' => '\0',
+                        'u' => {
+                            let mut code = self.hex()?;
+                            if (0xd800..0xdc00).contains(&code) {
+                                self.text = self.text.strip_prefix("\\u")?;
+                                let low = self.hex()?.checked_sub(0xdc00)?;
+                                code = 0x10000 + ((code - 0xd800) << 10) + low;
+                            }
+                            char::from_u32(code)?
+                        }
+                        c @ ('"' | '\\' | '/' | '\'') => c,
+                        _ => return None,
+                    }),
+                    c => out.push(c),
+                }
+            }
+        }
+
+        /// `kinds` are the declared types of the items, where they are known. The last one repeats in a list.
+        fn items(&mut self, end: &str, kinds: &[&str]) -> Option<Vec<Json>> {
+            let mut items = Vec::new();
+            while !self.eat(end) {
+                if !items.is_empty() && !self.eat(",") {
+                    return None;
+                }
+                if !items.is_empty() && self.debug && self.eat(end) {
+                    break; // A tuple of one ends with a comma.
+                }
+                let kind = if end == ")" { kinds.get(items.len()) } else { kinds.first() };
+                items.push(self.value(kind.unwrap_or(&""))?);
+            }
+            Some(items)
+        }
+
+        fn fields(&mut self, kind: impl Fn(&str) -> &'static str, held: &str) -> Option<Vec<(String, Json)>> {
+            let mut fields = Vec::new();
+            while !self.eat("}") {
+                if !fields.is_empty() && !self.eat(",") {
+                    return None;
+                }
+                let name = if self.eat("\"") {
+                    self.string('"')?
+                } else if self.debug {
+                    self.word().to_string()
+                } else {
+                    return None;
+                };
+                if name.is_empty() || !self.eat(":") {
+                    return None;
+                }
+                let known = kind(&name);
+                let value = self.value(if known.is_empty() { held } else { known })?;
+                fields.push((name, value));
+            }
+            Some(fields)
+        }
+
+        fn word(&mut self) -> &str {
+            self.text = self.text.trim_start();
+            let end = |c: char| c.is_whitespace() || ",()[]{}\"".contains(c);
+            let mut size = self.text.find(end).unwrap_or(self.text.len());
+            if self.text[size..].starts_with(' ') && self.text[..size].ends_with(':') {
+                size -= 1; // A field's name.
+            }
+            let (word, rest) = self.text.split_at(size);
+            self.text = rest;
+            word
+        }
+
+        fn value(&mut self, kind: &str) -> Option<Json> {
+            let (name, kind) = bare(kind);
+            let held = if self.debug { parts(kind) } else { Vec::new() };
+            if self.eat("\"") {
+                return self.string('"').map(Json::Text);
+            }
+            if self.eat("[") {
+                return self.items("]", &held).map(Json::List);
+            }
+            if self.eat("{") {
+                return match name {
+                    "HashSet" => self.items("}", &held).map(sorted),
+                    "BTreeSet" => self.items("}", &held).map(Json::List),
+                    _ if self.debug => self.fields(|_| "", held.get(1).unwrap_or(&"")).map(object),
+                    _ => self.fields(|_| "", "").map(Json::Map),
+                };
+            }
+            if self.debug {
+                if self.eat("(") {
+                    return self.items(")", &held).map(Json::List);
+                }
+                if self.eat("'") {
+                    return self.string('\'').map(Json::Text);
+                }
+            }
+            let word = self.word().to_string();
+            match word.as_str() {
+                "" => return None,
+                "null" => return Some(Json::Null),
+                "true" | "false" => return Some(Json::Bool(word == "true")),
+                "NaN" | "inf" | "-inf" if self.debug => return Some(unsupported("number", &word)),
+                text => match plain(text) {
+                    Some(number) => return Some(Json::Number(number)),
+                    None if !self.debug => return None,
+                    None => {}
+                }
+            }
+            let open = [("(", "("), (" {", "{")].iter().find(|(open, _)| self.text.starts_with(open));
+            let open = open.map_or("", |(_, open)| open);
+            if word == "None" && open.is_empty() || word == "Some" && open == "(" {
+                let own = OPTIONS.contains(&name);
+                if name == "Option" && !own || OPTIONS.is_empty() {
+                    if open.is_empty() {
+                        return Some(Json::Null);
+                    }
+                    self.eat("(");
+                    let mut items = self.items(")", &held)?;
+                    return (items.len() == 1).then(|| some(items.remove(0)));
+                }
+                if !own {
+                    self.text = ""; // Nothing after this can be trusted.
+                    return Some(unsupported("Option", "an enum has a None or Some of its own. Return this value by itself"));
+                }
+            }
+            if open.is_empty() {
+                return Some(Json::Text(word));
+            }
+            self.eat(open);
+            let shape = (word.as_str(), open);
+            // A struct's name is dropped only where nothing else can have written it.
+            let own = !ENUMS.contains(&name) && name == word && (STRUCTS.contains(&shape) || !VARIANTS.contains(&shape))
+                || STRUCTS.contains(&shape) && !VARIANTS.contains(&shape);
+            let declared = |field: &str| {
+                let found = FIELDS.iter().find(|(owner, name, _)| own && *owner == word && *name == field);
+                found.map_or("", |(_, _, kind)| *kind)
+            };
+            let inner = if open == "{" {
+                Json::Map(self.fields(declared, "")?)
+            } else {
+                let mut items = self.items(")", &["0", "1", "2", "3", "4", "5", "6", "7"].map(declared))?;
+                if items.len() != 1 {
+                    return Some(map([(&word, Json::List(items))]));
+                }
+                items.remove(0)
+            };
+            Some(if own { inner } else { map([(&word, inner)]) })
+        }
+
+        fn whole(mut self, kind: &str) -> Option<Json> {
+            let value = self.value(kind)?;
+            self.text.trim().is_empty().then_some(value)
+        }
+    }
+
+    pub fn parse(text: &str) -> Json {
+        let parser = Parser { text, debug: false };
+        parser.whole("").unwrap_or_else(|| stop("the request is not JSON"))
+    }
+
+    impl Json {
+        pub fn list(&self) -> &[Json] {
+            match self {
+                Json::List(items) => items,
+                other => stop(format!("expected a list, not {other}")),
+            }
+        }
+
+        pub fn text(&self) -> &str {
+            match self {
+                Json::Text(text) => text,
+                other => stop(format!("cannot pass {other} as text")),
+            }
+        }
+
+        pub fn row(&self, width: usize) -> &[Json] {
+            let row = self.list();
+            if row.len() != width {
+                stop(format!("the caller was built for {width} inputs, not {}", row.len()));
+            }
+            row
+        }
+    }
+
+    // References handed to the application live until its row ends.
+    thread_local!(static KEPT: RefCell<Vec<Box<dyn FnOnce()>>> = const { RefCell::new(Vec::new()) });
+
+    fn keep<'a, T: 'a>(value: T) -> &'a T {
+        let kept = Box::into_raw(Box::new(value));
+        // SAFETY: the box is freed once, by `release`, after every borrower of this row has gone.
+        let free: Box<dyn FnOnce() + 'a> = Box::new(move || drop(unsafe { Box::from_raw(kept) }));
+        let free = unsafe { std::mem::transmute::<Box<dyn FnOnce() + 'a>, Box<dyn FnOnce()>>(free) };
+        KEPT.with(|all| all.borrow_mut().push(free));
+        unsafe { &*kept }
+    }
+
+    fn release() {
+        KEPT.with(|all| all.take()).into_iter().for_each(|free| free());
+    }
+
+    pub trait FromJson<'a>: Sized {
+        fn read(cell: &'a Json) -> Self;
+    }
+
+    macro_rules! numbers {
+        ($($kind:ty)*) => {$(
+            impl FromJson<'_> for $kind {
+                fn read(cell: &Json) -> Self {
+                    let value = if let Json::Number(text) = cell { text.parse().ok() } else { None };
+                    value.unwrap_or_else(|| stop(format!("cannot pass {cell} as {}", stringify!($kind))))
+                }
+            }
+            impl ToJson for $kind {
+                fn json(&self) -> Json { Json::Number(self.to_string()) }
+            }
+        )*};
+    }
+    numbers!(i8 i16 i32 i64 i128 isize u8 u16 u32 u64 u128 usize);
+
+    macro_rules! floats {
+        ($($kind:ident)*) => {$(
+            impl FromJson<'_> for $kind {
+                /// Only a number with a fraction may become the nearest one the type can hold.
+                fn read(cell: &Json) -> Self {
+                    if let Json::Number(text) = cell {
+                        let (whole, part) = text.split_once('.').unwrap_or((text, ""));
+                        let value: $kind = text.parse().unwrap_or($kind::NAN);
+                        if value.is_finite() && (part.contains(|c| c != '0') || format!("{value:.0}") == whole) {
+                            return value;
+                        }
+                    }
+                    stop(format!("cannot pass {cell} exactly as {}", stringify!($kind)))
+                }
+            }
+            impl ToJson for $kind {
+                /// Every digit of a whole number, or the fewest decimals that read back as the same value.
+                fn json(&self) -> Json {
+                    if !self.is_finite() {
+                        return unsupported(stringify!($kind), &self.to_string());
+                    }
+                    Json::Number(if self.fract() == 0.0 { format!("{self:.0}") } else { self.to_string() })
+                }
+            }
+        )*};
+    }
+    floats!(f32 f64);
+
+    impl FromJson<'_> for bool {
+        fn read(cell: &Json) -> Self {
+            match cell {
+                Json::Bool(value) => *value,
+                other => stop(format!("cannot pass {other} as bool")),
+            }
+        }
+    }
+
+    impl FromJson<'_> for String {
+        fn read(cell: &Json) -> Self {
+            cell.text().into()
+        }
+    }
+
+    impl<'a> FromJson<'a> for &'a str {
+        fn read(cell: &'a Json) -> Self {
+            cell.text()
+        }
+    }
+
+    impl FromJson<'_> for char {
+        fn read(cell: &Json) -> Self {
+            cell.text().parse().unwrap_or_else(|_| stop(format!("cannot pass {cell} as char")))
+        }
+    }
+
+    impl<'a, T: FromJson<'a>> FromJson<'a> for Option<T> {
+        fn read(cell: &'a Json) -> Self {
+            (*cell != Json::Null).then(|| T::read(cell))
+        }
+    }
+
+    impl<'a, T: FromJson<'a>> FromJson<'a> for Vec<T> {
+        fn read(cell: &'a Json) -> Self {
+            cell.list().iter().map(T::read).collect()
+        }
+    }
+
+    impl<'a, T: FromJson<'a>> FromJson<'a> for &'a [T] {
+        fn read(cell: &'a Json) -> Self {
+            keep(Vec::read(cell))
+        }
+    }
+
+    impl<'a, T: FromJson<'a>> FromJson<'a> for &'a T {
+        fn read(cell: &'a Json) -> Self {
+            keep(T::read(cell))
+        }
+    }
+
+    pub trait ToJson {
+        fn json(&self) -> Json;
+    }
+
+    impl ToJson for bool {
+        fn json(&self) -> Json {
+            Json::Bool(*self)
+        }
+    }
+
+    macro_rules! texts {
+        ($($kind:ty)*) => {$(
+            impl ToJson for $kind {
+                fn json(&self) -> Json { Json::Text(self.to_string()) }
+            }
+        )*};
+    }
+    texts!(str String char);
+
+    impl ToJson for () {
+        fn json(&self) -> Json {
+            Json::Null
+        }
+    }
+
+    impl<T: ToJson + ?Sized> ToJson for &T {
+        fn json(&self) -> Json {
+            (**self).json()
+        }
+    }
+
+    impl<T: ToJson + ?Sized> ToJson for Box<T> {
+        fn json(&self) -> Json {
+            (**self).json()
+        }
+    }
+
+    impl<T: ToJson> ToJson for Option<T> {
+        fn json(&self) -> Json {
+            self.as_ref().map_or(Json::Null, |value| some(value.json()))
+        }
+    }
+
+    impl<T: ToJson> ToJson for [T] {
+        fn json(&self) -> Json {
+            Json::List(self.iter().map(T::json).collect())
+        }
+    }
+
+    impl<T: ToJson> ToJson for Vec<T> {
+        fn json(&self) -> Json {
+            self[..].json()
+        }
+    }
+
+    impl<T: ToJson, const N: usize> ToJson for [T; N] {
+        fn json(&self) -> Json {
+            self[..].json()
+        }
+    }
+
+    impl<K: ToString, T: ToJson> ToJson for BTreeMap<K, T> {
+        fn json(&self) -> Json {
+            object(self.iter().map(|(k, v)| (k.to_string(), v.json())).collect())
+        }
+    }
+
+    impl<K: ToString, T: ToJson> ToJson for HashMap<K, T> {
+        fn json(&self) -> Json {
+            object(self.iter().map(|(k, v)| (k.to_string(), v.json())).collect())
+        }
+    }
+
+    fn display(value: &impl std::fmt::Display) -> Json {
+        let text = value.to_string();
+        if is_number(&text) { Json::Number(text) } else { Json::Text(text) }
+    }
+
+    impl<T: ToJson> ToJson for HashSet<T> {
+        fn json(&self) -> Json {
+            sorted(self.iter().map(T::json).collect())
+        }
+    }
+
+    impl<T: ToJson> ToJson for BTreeSet<T> {
+        fn json(&self) -> Json {
+            Json::List(self.iter().map(T::json).collect())
+        }
+    }
+
+    fn debug<T: std::fmt::Debug + ?Sized>(value: &T) -> Json {
+        let kind = std::any::type_name::<T>();
+        let read = |text: String| Parser { text: &text, debug: true }.whole(kind).ok_or(text);
+        // With a precision, Debug writes every digit of a whole float, but too few of any other.
+        read(format!("{value:?}"))
+            .and_then(|shown| exact(shown, read(format!("{value:.1?}"))?).ok_or(format!("{value:?}")))
+            .unwrap_or_else(|text| unsupported(kind, &text))
+    }
+
+    /// The first form of each value, with the whole floats of the second.
+    fn exact(shown: Json, digits: Json) -> Option<Json> {
+        let join = |a: Vec<Json>, b: Vec<Json>| {
+            (a.len() == b.len()).then_some(())?;
+            a.into_iter().zip(b).map(|(a, b)| exact(a, b)).collect::<Option<Vec<_>>>()
+        };
+        Some(match (shown, digits) {
+            (Json::Number(a), Json::Number(b)) => match (a.strip_suffix(".0"), b.strip_suffix(".0")) {
+                (Some(_), Some(b)) => Json::Number(b.into()),
+                (Some(_), None) => return None,
+                _ => Json::Number(a),
+            },
+            (Json::List(a), Json::List(b)) => Json::List(join(a, b)?),
+            (Json::Map(a), Json::Map(b)) => {
+                let (names, a): (Vec<_>, Vec<_>) = a.into_iter().unzip();
+                Json::Map(names.into_iter().zip(join(a, b.into_iter().map(|(_, value)| value).collect())?).collect())
+            }
+            (shown, _) => shown,
+        })
+    }
+
+    pub struct Want<T>(pub PhantomData<T>);
+    pub struct Show<'a, T: ?Sized>(pub &'a T);
+    /// A value on its way out: a future, a Result or a plain result.
+    pub struct Settle<T>(pub Cell<Option<T>>);
+
+    macro_rules! wants {
+        ($($name:ident $($kind:ident)*;)*) => {$(
+            #[allow(clippy::unused_unit)]
+            pub fn $name<$($kind),*>(_: impl FnOnce($($kind),*)) -> ($(Want<$kind>,)*) {
+                ($(Want::<$kind>(PhantomData),)*)
+            }
+        )*};
+    }
+    wants! {
+        want1 A; want2 A B; want3 A B C; want4 A B C D; want5 A B C D E; want6 A B C D E F;
+        want7 A B C D E F G; want8 A B C D E F G H; want9 A B C D E F G H I; want10 A B C D E F G H I J;
+        want11 A B C D E F G H I J K; want12 A B C D E F G H I J K L;
+    }
+
+    pub fn settle<T>(value: T) -> Settle<T> {
+        Settle(Cell::new(Some(value)))
+    }
+
+    /// The compiler picks the first of these that fits the application's own type.
+    pub mod levels {
+        use super::*;
+        use std::{fmt::Debug, fmt::Display, str::FromStr};
+
+        /// A type without a `new` of its own is made by `Default`. One whose `new` takes inputs is not.
+        pub trait RfNew: Default {
+            fn new() -> Self { Self::default() }
+        }
+        impl<T: Default> RfNew for T {}
+
+        fn parsed<T: FromStr>(cell: &Json) -> T {
+            let text = if let Json::Text(text) = cell { text.clone() } else { cell.to_string() };
+            let kind = std::any::type_name::<T>();
+            (*cell != Json::Null).then(|| text.parse().ok()).flatten()
+                .unwrap_or_else(|| stop(format!("cannot pass {cell} as {kind}")))
+        }
+
+        macro_rules! reads {
+            ($($level:ident ($($bound:tt)*) $at:ty => $out:ty = $read:expr;)*) => {$(
+                pub trait $level<'a> { type Out; fn rf_read(&self, cell: &'a Json) -> Self::Out; }
+                impl<'a, $($bound)*> $level<'a> for $at {
+                    type Out = $out;
+                    fn rf_read(&self, cell: &'a Json) -> $out { let read: fn(&'a Json) -> $out = $read; read(cell) }
+                }
+            )*};
+        }
+        reads! {
+            RfRead1 (T: FromJson<'a>) &&&&Want<T> => T = T::read;
+            RfRead2 (T: FromStr) &&&Want<T> => T = parsed::<T>;
+            RfRead3 (T: FromStr + 'a) &&Want<&'a T> => &'a T = |cell| keep(parsed::<T>(cell));
+            RfRead4 (T: FromStr) &Want<Option<T>> => Option<T> =
+                |cell| (*cell != Json::Null).then(|| parsed::<T>(cell));
+            RfRead5 (T: FromStr) Want<Vec<T>> => Vec<T> = |cell| cell.list().iter().map(parsed::<T>).collect();
+        }
+
+        macro_rules! shows {
+            ($($level:ident ($($bound:tt)*) $at:ty = $show:expr;)*) => {$(
+                pub trait $level { fn rf_show(&self) -> Json; }
+                impl<$($bound)*> $level for $at { fn rf_show(&self) -> Json { $show(self.0) } }
+            )*};
+        }
+        shows! {
+            RfShow1 (T: ToJson + ?Sized) &&&&Show<'_, T> = T::json;
+            RfShow2 (T: Display + ?Sized) &&&Show<'_, T> = |value: &T| display(&value);
+            RfShow3 (T: Display) &&Show<'_, Option<T>> = |value: &Option<T>| value.as_ref().map_or(Json::Null, display);
+            RfShow4 (T: Display) &Show<'_, Vec<T>> = |value: &Vec<T>| Json::List(value.iter().map(display).collect());
+            RfShow5 (T: Debug + ?Sized) Show<'_, T> = debug::<T>;
+        }
+
+        pub trait RfWait1 { type Out; fn rf_wait(&self) -> Self::Out; }
+        impl<T: Future> RfWait1 for &Settle<T> {
+            type Out = T::Output;
+            fn rf_wait(&self) -> T::Output { block_on(self.0.take().unwrap()) }
+        }
+        pub trait RfWait2 { type Out; fn rf_wait(&self) -> Self::Out; }
+        impl<T> RfWait2 for Settle<T> {
+            type Out = T;
+            fn rf_wait(&self) -> T { self.0.take().unwrap() }
+        }
+
+        pub trait RfResult1 { type Out; fn rf_result(&self) -> Result<Self::Out, Json>; }
+        impl<T, E: Debug> RfResult1 for &Settle<Result<T, E>> {
+            type Out = T;
+            fn rf_result(&self) -> Result<T, Json> { self.0.take().unwrap().map_err(|error| failure(&error)) }
+        }
+        pub trait RfResult2 { type Out; fn rf_result(&self) -> Result<Self::Out, Json>; }
+        impl<T> RfResult2 for Settle<T> {
+            type Out = T;
+            fn rf_result(&self) -> Result<T, Json> { Ok(self.0.take().unwrap()) }
+        }
+    }
+
+    /// An error is named by its Debug variant or its type. Only text is its own name.
+    fn failure<E: std::fmt::Debug>(error: &E) -> Json {
+        let text = format!("{error:?}");
+        let (name, kind) = bare(std::any::type_name::<E>());
+        let boxed = kind.starts_with("dyn ");
+        if text.starts_with('"') && (boxed || matches!(name, "str" | "String" | "Cow")) {
+            if let Some(Json::Text(text)) = (Parser { text: &text, debug: true }).whole("") {
+                return raised(text.clone(), text);
+            }
+        }
+        let size = text.find(|c: char| !c.is_alphanumeric() && c != '_').unwrap_or(text.len());
+        let named = text.starts_with(|c: char| c.is_alphabetic() || c == '_') && payload(&text[size..]);
+        let name = if named { &text[..size] } else if boxed { "Error" } else { name };
+        raised(name.into(), text.clone())
+    }
+
+    /// Nothing, or one pair of brackets that closes at the very end.
+    fn payload(text: &str) -> bool {
+        if text.is_empty() {
+            return true;
+        }
+        let (mut depth, mut rest) = (0, Parser { text: text.strip_prefix(" {").map_or(text, |_| &text[1..]), debug: true });
+        while let Some(c) = rest.take() {
+            match c {
+                '"' => if rest.string('"').is_none() { return false },
+                '(' | '[' | '{' => depth += 1,
+                ')' | ']' | '}' => depth -= 1,
+                _ => {}
+            }
+            if depth == 0 {
+                return rest.text.is_empty() && c != '"';
+            }
+        }
+        false
+    }
+
+    struct Unpark(Thread);
+    impl Wake for Unpark {
+        fn wake(self: Arc<Self>) {
+            self.0.unpark();
+        }
+    }
+
+    fn block_on<T: Future>(future: T) -> T::Output {
+        let mut future = Box::pin(future);
+        let waker = Waker::from(Arc::new(Unpark(current())));
+        loop {
+            match future.as_mut().poll(&mut Context::from_waker(&waker)) {
+                Poll::Ready(value) => return value,
+                Poll::Pending => park(),
+            }
+        }
+    }
+
+    // Only the application's own call can raise. Reading its result cannot.
+    thread_local!(static CALLING: Cell<bool> = const { Cell::new(false) });
+
+    pub fn called<T>(call: impl FnOnce() -> T) -> Result<T, Json> {
+        CALLING.set(true);
+        // PROOF_HARNESS_BEGIN
+        let result = catch_unwind(AssertUnwindSafe(call));
+        // PROOF_HARNESS_END
+        CALLING.set(false);
+        result.map_err(|panic| {
+            let text = panic.downcast_ref::<&str>().map(|text| text.to_string());
+            let text = text.or_else(|| panic.downcast_ref::<String>().cloned());
+            raised("panic".into(), text.unwrap_or_default())
+        })
+    }
+
+    /// A failure outside an action is not an observation.
+    pub fn sure<T>(what: &str, result: Result<T, Json>) -> T {
+        result.unwrap_or_else(|error| stop(format!("{what} failed: {error}")))
+    }
+
+    pub fn missing(name: &str) -> Json {
+        stop(format!("the object has no field or method named {name}"))
+    }
+
+    pub fn empty<T>(_: &T) -> bool {
+        std::any::type_name::<T>() == "()"
+    }
+
+    /// Match a step's result by name. A plain value stands for a single observation.
+    pub fn step(empty: bool, shown: Json, count: usize, read: impl FnOnce() -> Json) -> Json {
+        let plain = !matches!(shown, Json::Map(_) | Json::List(_));
+        if empty || count > 1 && plain { read() } else { returned(shown) }
+    }
+
+    pub trait Integer {
+        fn narrow(value: i64) -> Self;
+    }
+
+    pub fn narrow<T: Integer>(value: i64) -> T {
+        T::narrow(value)
+    }
+
+    /// Writes integers and says whether they came as a list.
+    pub trait Observe {
+        fn write(self, result: &mut Vec<i64>) -> bool;
+    }
+
+    macro_rules! integers {
+        ($($kind:ty)*) => {$(
+            impl Integer for $kind {
+                fn narrow(value: i64) -> Self {
+                    value.try_into().unwrap_or_else(|_| stop(format!("{value} does not fit {}", stringify!($kind))))
+                }
+            }
+            impl Observe for $kind {
+                fn write(self, result: &mut Vec<i64>) -> bool {
+                    result.push(self.try_into().unwrap_or_else(|_| stop("an observation exceeds 64 bits")));
+                    false
+                }
+            }
+        )*};
+    }
+    integers!(i8 i16 i32 i64 i128 isize u8 u16 u32 u64 u128 usize);
+
+    macro_rules! whole {
+        ($($kind:ident)*) => {$(
+            impl Integer for $kind {
+                fn narrow(value: i64) -> Self {
+                    if value as $kind as i128 != value as i128 {
+                        stop(format!("cannot pass {value} exactly as {}", stringify!($kind)));
+                    }
+                    value as $kind
+                }
+            }
+            impl Observe for $kind {
+                fn write(self, result: &mut Vec<i64>) -> bool {
+                    if self as i64 as $kind != self || self as i64 == i64::MAX {
+                        stop(format!("{self} is not a 64-bit integer"));
+                    }
+                    result.push(self as i64);
+                    false
+                }
+            }
+        )*};
+    }
+    whole!(f32 f64);
+
+    impl<const N: usize> Observe for [i64; N] {
+        fn write(self, result: &mut Vec<i64>) -> bool {
+            result.extend(self);
+            true
+        }
+    }
+
+    impl Observe for Vec<i64> {
+        fn write(self, result: &mut Vec<i64>) -> bool {
+            result.extend(self);
+            true
+        }
+    }
+
+    // PROOF_HARNESS_THREADS
+
+    pub struct Input {
+        input: io::StdinLock<'static>,
+        output: Box<dyn Write>,
+    }
+
+    /// Whatever the application prints goes to standard error, so it cannot corrupt a reply.
+    #[cfg(unix)]
+    fn replies() -> Box<dyn Write> {
+        use std::os::fd::FromRawFd;
+        extern "C" {
+            fn dup(file: i32) -> i32;
+            fn dup2(from: i32, to: i32) -> i32;
+        }
+        let kept = unsafe { dup(1) };
+        if kept < 0 || unsafe { dup2(2, 1) } < 0 {
+            stop("cannot open standard output");
+        }
+        Box::new(io::BufWriter::new(unsafe { std::fs::File::from_raw_fd(kept) }))
+    }
+
+    #[cfg(not(unix))]
+    fn replies() -> Box<dyn Write> {
+        Box::new(io::stdout())
+    }
+
+    impl Input {
+        pub fn new() -> Self {
+            let quiet = take_hook();
+            set_hook(Box::new(move |panic| {
+                if !CALLING.get() {
+                    quiet(panic)
+                }
+            }));
+            Input { input: io::stdin().lock(), output: replies() }
+        }
+
+        pub fn binary(&mut self) -> io::Result<bool> {
+            Ok(self.input.fill_buf()?.first().is_some_and(|first| *first != b'['))
+        }
+
+        /// Each line is a batch of rows. An application error is an observation, not a crash.
+        pub fn values(mut self, mut observe: impl FnMut(&Json) -> Json) -> io::Result<()> {
+            let mut line = String::new();
+            while self.input.read_line(&mut line)? != 0 {
+                let batch = parse(&line);
+                let replies = batch.list().iter().map(|row| {
+                    let reply = observe(row);
+                    release();
+                    reply
+                });
+                let reply = Json::List(replies.collect());
+                writeln!(self.output, "{reply}")?;
+                self.output.flush()?;
+                line.clear();
+            }
+            Ok(())
+        }
+
+        pub fn serve<const WIDTH: usize>(
+            mut self,
+            mut observe: impl FnMut(&[i64; WIDTH], &mut Vec<i64>) -> bool,
+        ) -> io::Result<()> {
+            let mut header = [0; 24];
+            let mut request = Vec::new();
+            let mut reply = Vec::new();
+            let mut result = Vec::new();
+            let mut row = [0; WIDTH];
+            let mut outputs = 0;
+            while self.input.read(&mut header[..1])? != 0 {
+                self.input.read_exact(&mut header[1..])?;
+                let number =
+                    |start| u32::from_le_bytes(header[start..start + 4].try_into().unwrap()) as usize;
+                let (count, ni, no) = (number(4), number(8), number(12));
+                assert!(
+                    &header[..4] == b"RFI1"
+                        && count <= 65_536
+                        && ni == WIDTH
+                        && (1..=256).contains(&no)
+                        && (outputs == 0 || outputs == no),
+                    "Invalid Proof Harness request"
+                );
+                outputs = no;
+                request.resize(count * (ni + 1) * 8, 0);
+                self.input.read_exact(&mut request)?;
+                reply.clear();
+                reply.extend_from_slice(b"RFO1");
+                reply.extend_from_slice(&header[4..]);
+                for record in request.chunks_exact((ni + 1) * 8) {
+                    reply.extend_from_slice(&record[..8]);
+                    for (dst, word) in row.iter_mut().zip(record[8..].chunks_exact(8)) {
+                        *dst = i64::from_le_bytes(word.try_into().unwrap());
+                    }
+                    result.clear();
+                    let list = observe(&row, &mut result);
+                    assert!(!(list && no == 1), "Proof Harness expects a number, not a list of one");
+                    assert_eq!(result.len(), no, "Wrong Proof Harness observation count");
+                    for value in &result {
+                        reply.extend_from_slice(&value.to_le_bytes());
+                    }
+                }
+                self.output.write_all(&reply)?;
+                self.output.flush()?;
+            }
+            Ok(())
+        }
+    }
+}

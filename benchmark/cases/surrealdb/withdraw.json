@@ -1,0 +1,17 @@
+{
+  "database": {
+    "engine": "command",
+    "create": ["sh", "-c", "echo 'DEFINE DATABASE {name};' | sh import.sh {name}"],
+    "run": ["sh", "import.sh", "{name}"],
+    "read": ["sh", "-c", "exec docker exec -i \"$PROOF_HARNESS_SERVER\" /surreal sql --log error --json --multi --hide-welcome --database {name}"],
+    "drop": ["sh", "-c", "echo 'REMOVE DATABASE {name};' | sh import.sh {name}"],
+    "env": {"BANK": "{name}"}
+  },
+  "reset": [
+    ["CREATE account:1 SET balance = ?, owner = ?", "$0", "Zoë"]
+  ],
+  "steps": [
+    {"run": ["{app}", "$1"], "take": ["exit"]},
+    {"read": "SELECT * FROM account", "take": ["/0/0/balance", "/0/0/owner", "?/0/0/refused"]}
+  ]
+}

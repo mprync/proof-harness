@@ -1,0 +1,27 @@
+{
+  "covers": "Two callers at once of an HTTP application with threads: sampled runs that stop at its calls to a service, and between its own steps in Python",
+  "parts": 10,
+  "needs": ["python"],
+  "seconds": 600,
+  "inputs": ["agent/callers.py", "agent/inside.py", "agent/adopt/watch", "agent/services.py", "plugins/http"],
+  "runs": [
+    {"name": "threads", "command": ["prove", "wallet.rf", "--http", "wallet.json", "python3", "wallet.py"], "expect": {"status": "pass", "rows": 49, "coverage": "sampled"}},
+    {"name": "a deposit is lost", "edit": {"wallet.py": ["with self.lock:  # One deposit at a time.", "if True:"]},
+     "command": ["prove", "wallet.rf", "--http", "wallet.json", "python3", "wallet.py"], "expect": {"status": "fail"}, "because": "deposit"},
+    {"name": "money is spent twice", "edit": {"wallet.py": ["with self.lock:  # The balance must not change after the check.", "if True:"]},
+     "command": ["prove", "wallet.rf", "--http", "wallet.json", "python3", "wallet.py"], "expect": {"status": "fail"}, "because": "withdraw"},
+    {"name": "a read shows half a change", "edit": {"wallet.py": ["with self.lock:  # Both values from one moment.", "if True:"]},
+     "command": ["prove", "wallet.rf", "--http", "wallet.json", "python3", "wallet.py"], "expect": {"status": "fail"}, "because": "totals"},
+    {"name": "two threads start one counter", "edit": {"wallet.py": ["with self.lock, self.other:  # In the same order as above.", "if True:"]},
+     "command": ["prove", "wallet.rf", "--http", "wallet.json", "python3", "wallet.py"], "expect": {"status": "fail"}, "because": "ticket"},
+    {"name": "two locks taken in different orders", "edit": {"wallet.py": ["with self.lock, self.other:  # In the same order as above.", "with self.other, self.lock:"]},
+     "command": ["prove", "wallet.rf", "--http", "wallet.json", "python3", "wallet.py"], "expect": {"status": "fail"}, "because": "deadlock"},
+    {"name": "a lock that is never given back", "edit": {"wallet.py": ["with self.lock:  # The balance must not change after the check.", "if self.lock.acquire():"]},
+     "command": ["prove", "wallet.rf", "--http", "wallet.json", "python3", "wallet.py"], "expect": {"status": "fail"}, "because": "deadlock"},
+    {"name": "threads that ask nobody", "command": ["prove", "counter.rf", "--http", "counter.json", "python3", "counter.py"], "expect": {"status": "pass", "rows": 9, "coverage": "sampled"}},
+    {"name": "a change of microseconds is lost", "edit": {"counter.py": ["with self.lock:", "if True:"]},
+     "command": ["prove", "counter.rf", "--http", "counter.json", "python3", "counter.py"], "expect": {"status": "fail"}, "because": "stops at counter.py"},
+    {"name": "two first requests each make a counter", "edit": {"counter.py": ["with starting:  # Two first requests must not make two.", "if True:"]},
+     "command": ["prove", "counter.rf", "--http", "counter.json", "python3", "counter.py"], "expect": {"status": "fail"}, "because": "in a new application"}
+  ]
+}

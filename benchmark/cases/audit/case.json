@@ -1,0 +1,22 @@
+{
+  "covers": "A page that everybody can read and use, on a phone and on a desk",
+  "needs": ["python", "chrome", "firefox"],
+  "memory": 1500,
+  "inputs": ["agent/browser", "agent/steps.py"],
+  "runs": [
+    {"name": "correct", "command": ["prove", "form.rf", "--http", "form.json", "python3", "app.py"],
+     "expect": {"status": "pass", "rows": 2}},
+    {"name": "text cut off at 360 pixels", "env": {"FAULT": "cut"},
+     "command": ["prove", "form.rf", "--http", "form.json", "python3", "app.py"], "expect": {"status": "fail"}, "because": "clipped: p.total"},
+    {"name": "a contrast of 3 to 1", "env": {"FAULT": "pale"},
+     "command": ["prove", "form.rf", "--http", "form.json", "python3", "app.py"], "expect": {"status": "fail"}, "because": "contrast: p.note"},
+    {"name": "a field without a label", "env": {"FAULT": "unlabelled"},
+     "command": ["prove", "form.rf", "--http", "form.json", "python3", "app.py"], "expect": {"status": "fail"}, "because": "unnamed: input"},
+    {"name": "a phone must scroll sideways", "env": {"FAULT": "wide"},
+     "command": ["prove", "form.rf", "--http", "form.json", "python3", "app.py"], "expect": {"status": "fail"}, "because": "sideways: "},
+    {"name": "only a mouse can pay", "env": {"FAULT": "mouse"},
+     "command": ["prove", "form.rf", "--http", "form.json", "python3", "app.py"], "expect": {"status": "fail"}, "because": "keyboard: span"},
+    {"name": "nobody sees where the keyboard is", "env": {"FAULT": "unseen"},
+     "command": ["prove", "form.rf", "--http", "form.json", "python3", "app.py"], "expect": {"status": "fail"}, "because": "focus: button"}
+  ]
+}

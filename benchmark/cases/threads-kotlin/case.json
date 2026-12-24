@@ -1,0 +1,169 @@
+{
+  "covers": "Two callers at once on one Kotlin object, from its compiled classes",
+  "parts": 2,
+  "needs": [
+    "kotlin",
+    "java"
+  ],
+  "inputs": [
+    "agent/hooks.py",
+    "agent/hook.*.in",
+    "agent/threads.*.in",
+    "agent/points*.in",
+    "benchmark/cases/threads-python/account.rf"
+  ],
+  "build": [
+    "python3",
+    "-B",
+    "build.py"
+  ],
+  "runs": [
+    {
+      "name": "correct",
+      "command": [
+        "prove",
+        "../threads-python/account.rf",
+        "--hook",
+        "classes,stdlib.jar:shop.Account"
+      ],
+      "expect": {
+        "status": "pass",
+        "rows": 72,
+        "coverage": "sampled"
+      }
+    },
+    {
+      "name": "lost update",
+      "edit": {
+        "Account.kt": [
+          "val next = balance + 1\n",
+          "val next = balance + 1\n        lock.unlock()\n        lock.lock()\n"
+        ]
+      },
+      "command": [
+        "prove",
+        "../threads-python/account.rf",
+        "--hook",
+        "classes,stdlib.jar:shop.Account"
+      ],
+      "expect": {
+        "status": "fail"
+      },
+      "because": "\"balance\""
+    },
+    {
+      "name": "double spend",
+      "edit": {
+        "Account.kt": [
+          "balance -= amount\n",
+          "lock.unlock()\n        lock.lock()\n        balance -= amount\n"
+        ]
+      },
+      "command": [
+        "prove",
+        "../threads-python/account.rf",
+        "--hook",
+        "classes,stdlib.jar:shop.Account"
+      ],
+      "expect": {
+        "status": "fail"
+      },
+      "because": "withdraw"
+    },
+    {
+      "name": "torn read",
+      "edit": {
+        "Account.kt": [
+          "lock.withLock { Totals(balance, saved) }",
+          "Totals(balance, saved)"
+        ]
+      },
+      "command": [
+        "prove",
+        "../threads-python/account.rf",
+        "--hook",
+        "classes,stdlib.jar:shop.Account"
+      ],
+      "expect": {
+        "status": "fail"
+      },
+      "because": "totals"
+    },
+    {
+      "name": "unsafe lazy start of what every account uses",
+      "edit": {
+        "Account.kt": [
+          "synchronized(other) {  // Only one counter.",
+          "run {"
+        ]
+      },
+      "command": [
+        "prove",
+        "../threads-python/account.rf",
+        "--hook",
+        "classes,stdlib.jar:shop.Account"
+      ],
+      "expect": {
+        "status": "fail"
+      },
+      "because": "for the first time in this process"
+    },
+    {
+      "name": "two atomic steps instead of one",
+      "edit": {
+        "Account.kt": [
+          "return own.incrementAndGet()",
+          "val next = own.get() + 1\n        own.set(next)\n        return next"
+        ]
+      },
+      "command": [
+        "prove",
+        "../threads-python/account.rf",
+        "--hook",
+        "classes,stdlib.jar:shop.Account"
+      ],
+      "expect": {
+        "status": "fail"
+      },
+      "because": "ticket"
+    },
+    {
+      "name": "unguarded read and write in one line",
+      "edit": {
+        "Account.kt": [
+          "lock.withLock {\n        val next = balance + 1\n        balance = next\n        next\n    }",
+          "++balance"
+        ]
+      },
+      "command": [
+        "prove",
+        "../threads-python/account.rf",
+        "--hook",
+        "classes,stdlib.jar:shop.Account"
+      ],
+      "expect": {
+        "status": "fail"
+      },
+      "because": "\"balance\""
+    },
+    {
+      "name": "deadlock",
+      "edit": {
+        "Account.kt": [
+          "            counter ?: AtomicInteger().also { counter = it }\n",
+          "            lock.withLock { counter ?: AtomicInteger().also { counter = it } }\n"
+        ]
+      },
+      "command": [
+        "prove",
+        "../threads-python/account.rf",
+        "--hook",
+        "classes,stdlib.jar:shop.Account"
+      ],
+      "expect": {
+        "status": "fail"
+      },
+      "because": "deadlock: "
+    }
+  ]
+}

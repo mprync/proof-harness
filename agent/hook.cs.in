@@ -1,0 +1,648 @@
+// Included by Proof Harness only in the application's private Debug build.
+#if PROOF_HARNESS
+#nullable enable
+using System;
+using System.Buffers.Binary;
+using System.Collections;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Linq.Expressions;
+using System.Numerics;
+using System.Reflection;
+using System.Reflection.Metadata;
+using System.Reflection.Metadata.Ecma335;
+using System.Reflection.PortableExecutable;
+using System.Runtime.CompilerServices;
+using System.Text;
+using System.Text.Encodings.Web;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using System.Text.Json.Serialization.Metadata;
+using System.Threading.Tasks;
+
+internal static class ProofHarness
+{
+    private static readonly Stream Output = Console.OpenStandardOutput();
+
+    [ModuleInitializer]
+    internal static void Initialise()
+    {
+#if PROOF_HARNESS_THREADS
+        if (Environment.GetCommandLineArgs() is [_, "--proof-harness-points", var target])
+        {
+            ProofHarnessPoints.Write(typeof(ProofHarness).Assembly.Location, target);
+            Environment.Exit(0);
+        }
+#endif
+        Console.SetOut(Console.Error);
+        _ = Selector();
+        TaskScheduler.UnobservedTaskException += (_, failed) => _lost = failed.Exception;
+        // Host builders read these at startup, before the application registers its service.
+        Environment.SetEnvironmentVariable("DOTNET_ENVIRONMENT", "Development");
+        Environment.SetEnvironmentVariable("ASPNETCORE_ENVIRONMENT", "Development");
+        // A compiled call to either generic Run overload has a MethodSpec entry.
+        // Check before Main so a missing or compiled-out hook cannot start a listener.
+        using var file = File.OpenRead(typeof(ProofHarness).Assembly.Location);
+        using var image = new PEReader(file);
+        MetadataReader reader = image.GetMetadataReader();
+        int count = reader.GetTableRowCount(TableIndex.MethodSpec);
+        for (int i = 1; i <= count; i++)
+        {
+            EntityHandle handle = reader.GetMethodSpecification(MetadataTokens.MethodSpecificationHandle(i)).Method;
+            if (handle.Kind != HandleKind.MethodDefinition) continue;
+            var method = reader.GetMethodDefinition((MethodDefinitionHandle)handle);
+            if (reader.StringComparer.Equals(method.Name, nameof(Run)) &&
+                MetadataTokens.GetToken(method.GetDeclaringType()) == typeof(ProofHarness).MetadataToken)
+                return;
+        }
+        Console.Error.WriteLine("Missing ProofHarness.Run registration in the development build");
+        Environment.Exit(2);
+    }
+
+    // Register a service, or give a private method an explicit public name.
+    internal static bool Run<T>(T service) where T : notnull
+    {
+        string name = Selector();
+        MethodInfo[] methods = service.GetType().GetMethods(BindingFlags.Instance | BindingFlags.Public)
+            .Where(m => m.Name == name && !m.IsSpecialName && m.GetBaseDefinition().DeclaringType != typeof(object))
+            .ToArray();
+        if (methods.Length != 1)
+            throw new ArgumentException($"Expected one public service method named {name}");
+        return Serve(service, methods[0]);
+    }
+
+    internal static bool Run<T>(string name, T method) where T : Delegate
+    {
+        if (name != Selector() || method.GetInvocationList().Length != 1)
+            throw new ArgumentException("Expected one matching development hook");
+        return Serve(method, method.GetType().GetMethod("Invoke")!);
+    }
+
+    private static Exception? _lost;
+
+    // The runtime reports a failed task that nobody waited for only when it collects it.
+    private static bool Finish()
+    {
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        return _lost is null ? true : throw new InvalidOperationException("A task that nobody waited for failed", _lost);
+    }
+
+    private static string Selector()
+    {
+        const string prefix = "--proof-harness=";
+        string[] args = Environment.GetCommandLineArgs();
+        if (args.Length is < 2 or > 3 || !args[1].StartsWith(prefix, StringComparison.Ordinal) ||
+            (args.Length == 3 && !args[2].StartsWith(Plan, StringComparison.Ordinal)))
+            throw new ArgumentException("Run this development build through Proof Harness");
+        return args[1][prefix.Length..];
+    }
+
+    private const string Plan = "--proof-harness-plan=";
+
+    // Only a rule with a sequence of calls sends a plan: its input count, actions and observations.
+    private static JsonElement? Actions()
+    {
+        string[] args = Environment.GetCommandLineArgs();
+        return args.Length == 3 ? JsonDocument.Parse(args[2][Plan.Length..]).RootElement : null;
+    }
+
+    private const BindingFlags Any = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static;
+
+    private static T Only<T>(IEnumerable<T> found, string name)
+    {
+        T[] all = found.ToArray();
+        return all.Length == 1 ? all[0] : throw new ArgumentException(
+            $"Expected one accessible member that matches {name}, found {all.Length}");
+    }
+
+    // C# may fill in default values, so a longer method can take this many inputs too.
+    private static bool Takes(MethodBase method, int count)
+    {
+        ParameterInfo[] parameters = method.GetParameters();
+        return parameters.Length >= count && parameters.Skip(count).All(p => p.HasDefaultValue);
+    }
+
+    private static T Callable<T>(T method) where T : MethodBase
+    {
+        Type result = (method as MethodInfo)?.ReturnType ?? typeof(void);
+        if (method.ContainsGenericParameters)
+            throw new ArgumentException($"{method.Name} has type parameters. Choose a method that states its types");
+        if (method.GetParameters().Select(p => p.ParameterType).Append(result).FirstOrDefault(
+            t => t.IsByRef || t.IsPointer || t.IsByRefLike) is { } type)
+            throw new ArgumentException($"{method.Name} uses {type}, which no caller can pass on. Choose a method that takes and returns ordinary values");
+        if (result == typeof(void) && method.IsDefined(typeof(AsyncStateMachineAttribute), false))
+            throw new ArgumentException($"{method.Name} is async void, so nobody sees it finish or fail. Return Task instead");
+        return method;
+    }
+
+    private static bool Named(MemberInfo member, string name) =>
+        member.Name == name || member.Name == char.ToUpperInvariant(name[0]) + name[1..];
+
+    // A library type or static factory becomes the delegate that makes one object for each row.
+    internal static Delegate Maker(string target)
+    {
+        int width = Actions()?.GetProperty("in").GetInt32() ??
+            throw new ArgumentException("Select a method unless the rule describes a sequence of calls");
+        Assembly library = typeof(ProofHarness).Assembly;
+        int dot = target.LastIndexOf('.');
+        MethodBase method = library.GetType(target) is { } type
+            ? Only(type.GetConstructors(Any).Where(c => !c.IsStatic && !c.IsPrivate && Takes(c, width)), target)
+            : Only((library.GetType(target[..Math.Max(dot, 0)]) ?? throw new ArgumentException($"No type or method named {target}"))
+                .GetMethods(Any).Where(m => m.IsStatic && !m.IsPrivate && m.Name == target[(dot + 1)..] && Takes(m, width)), target);
+        ParameterInfo[] parameters = Callable(method).GetParameters();
+        ParameterExpression[] inputs = parameters.Take(width).Select(p => Expression.Parameter(p.ParameterType)).ToArray();
+        Expression[] all = [.. inputs, .. parameters.Skip(width).Select(p => Expression.Constant(Default(p), p.ParameterType))];
+        Expression made = method is ConstructorInfo maker ? Expression.New(maker, all) : Expression.Call((MethodInfo)method, all);
+        return Expression.Lambda(made, inputs).Compile();
+    }
+
+    // One object for each row. Every action is a method of that object.
+    private static string Sequence(object? target, MethodInfo maker, JsonElement plan, JsonElement row)
+    {
+        int width = plan.GetProperty("in").GetInt32();
+#if PROOF_HARNESS_THREADS
+        if (row.GetArrayLength() >= width + 2)
+            return ProofHarnessCaller.Sample(Make, (owner, steps) => Steps(owner, plan, steps), owner => Finish(owner, plan), row, width,
+                JsonSerializer.SerializeToElement(plan.GetProperty("threads").EnumerateArray().Select(name => new[] { name })));
+#endif
+        if (row.GetArrayLength() != width + 1) throw new ArgumentException("The inputs do not match the rule");
+        object owner = Make();
+        string replies = Steps(owner, plan, row[width]);
+        Finish(owner, plan);
+        return replies;
+
+        object Make() => Result(maker.Invoke(target, BindingFlags.DoNotWrapExceptions, null,
+            Bind(maker, JsonSerializer.SerializeToElement(row.EnumerateArray().Take(width))), null)) ??
+            throw new ArgumentException("The factory returned no object");
+    }
+
+    private static string Steps(object owner, JsonElement plan, JsonElement steps)
+    {
+        // The nearest class comes first, and its method hides one with the same inputs further up.
+        MethodInfo[] methods = owner.GetType().GetMethods(Any).Where(m => !m.IsStatic && !m.IsPrivate)
+            .DistinctBy(m => (m.Name, m.GetGenericArguments().Length, string.Join(",", m.GetParameters().Select(p => p.ParameterType)))).ToArray();
+        var replies = new List<string>();
+        foreach (JsonElement step in steps.EnumerateArray())
+        {
+            string name = step[0].GetString()!;
+            JsonElement inputs = JsonSerializer.SerializeToElement(step.EnumerateArray().Skip(1));
+            JsonElement action = plan.GetProperty("do").EnumerateArray().FirstOrDefault(a =>
+                a[0].GetString() == name && a[1].GetInt32() == inputs.GetArrayLength());
+            if (action.ValueKind == JsonValueKind.Undefined) throw new ArgumentException($"This caller was not built for the action {step}");
+            MethodInfo method = Callable(Only(methods.Where(m => Named(m, name) && Takes(m, inputs.GetArrayLength())), name));
+            string reply = Call(owner, method, Bind(method, inputs), out string? shown);
+            bool nothing = method.ReturnType == typeof(void) || method.ReturnType == typeof(Task) || method.ReturnType == typeof(ValueTask);
+            if (shown != null && (nothing || (action[2].GetArrayLength() > 1 && shown[0] is not ('{' or '['))))
+            {
+#if PROOF_HARNESS_THREADS
+                ProofHarnessCaller.Alone(name);
+#endif
+                reply = Fields(action[2].EnumerateArray().Select(seen =>
+                    (seen.GetString()!, Show(Member(owner, methods, seen.GetString()!)))));
+            }
+            replies.Add(reply);
+        }
+        return $"[{string.Join(",", replies)}]";
+    }
+
+    private static void Finish(object owner, JsonElement plan)
+    {
+        if (!plan.GetProperty("do").EnumerateArray().Any(a => a[0].GetString()!.StartsWith("dispose", StringComparison.OrdinalIgnoreCase)))
+        {
+            if (owner is IAsyncDisposable later) later.DisposeAsync().AsTask().GetAwaiter().GetResult();
+            else (owner as IDisposable)?.Dispose();
+        }
+    }
+
+    // Match a step's result by name. A failure to read the object is never the application's answer.
+    private static object? Member(object owner, MethodInfo[] methods, string name)
+    {
+        MemberInfo[] members = owner.GetType().GetProperties(Any).Cast<MemberInfo>().Concat(owner.GetType().GetFields(Any))
+            .Concat(methods.Where(m => m.GetParameters().Length == 0)).Where(m => Named(m, name)).ToArray();
+        if (members.Length > 1) members = members.Where(m => m.Name != name).ToArray();
+        return Only(members, name) switch
+        {
+            PropertyInfo property => property.GetValue(owner),
+            FieldInfo field => field.GetValue(owner),
+            MemberInfo method => Result(((MethodInfo)method).Invoke(owner, null)),
+        };
+    }
+
+    private static T Wait<T>(ValueTask<T> task) =>
+        task.IsCompletedSuccessfully ? task.Result : task.AsTask().GetAwaiter().GetResult();
+
+    private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
+    {
+        TypeInfoResolver = new DefaultJsonTypeInfoResolver(),
+        Converters = { new JsonStringEnumConverter(null, allowIntegerValues: false) },
+        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+        IncludeFields = true,
+        NumberHandling = JsonNumberHandling.Strict,
+        UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
+    };
+
+    private static object? Result(object? value)
+    {
+        if (value is null) return null;
+        // Application tasks can return a private type, so read the declared result.
+        Type type = value.GetType();
+        for (Type? t = type; t != null; t = t.BaseType)
+            if (t.IsGenericType && t.GetGenericTypeDefinition() is var g &&
+                (g == typeof(Task<>) || g == typeof(ValueTask<>)))
+            {
+                if (value is not Task) return Result(t.GetMethod("AsTask")!.Invoke(value, null));
+                ((Task)value).GetAwaiter().GetResult();
+                object? result = t.GetProperty("Result")!.GetValue(value);
+                return result?.GetType().FullName == "System.Threading.Tasks.VoidTaskResult" ? null : result;
+            }
+        if (value is Task task) task.GetAwaiter().GetResult();
+        else if (value is ValueTask plain) plain.AsTask().GetAwaiter().GetResult();
+        else return value;
+        return null;
+    }
+
+    // Each line is a batch of rows. An application error is an observation, not a crash.
+    private static bool ServeValues(Stream source, Func<JsonElement, string> observe)
+    {
+        using var reader = new StreamReader(source);
+        while (reader.ReadLine() is { } line)
+        {
+            using var batch = JsonDocument.Parse(line);
+            Output.Write(Encoding.UTF8.GetBytes($"[{string.Join(",", batch.RootElement.EnumerateArray().Select(observe))}]\n"));
+            Output.Flush();
+        }
+        return Finish();
+    }
+
+    private static object? Default(ParameterInfo p) =>
+        p.DefaultValue ?? (p.ParameterType.IsValueType ? Activator.CreateInstance(p.ParameterType) : null);
+
+    private static object?[] Bind(MethodBase method, JsonElement row)
+    {
+        ParameterInfo[] parameters = method.GetParameters();
+        int width = row.GetArrayLength();
+        if (parameters.Length == 1 && parameters[0].ParameterType == typeof(long[]) &&
+            !(width == 1 && row[0].ValueKind == JsonValueKind.Array))
+            return [row.Deserialize<long[]>(Json)];
+        if (!Takes(method, width))
+            throw new ArgumentException($"{method.Name} does not accept {width} inputs");
+        return parameters.Select((p, i) => i < width ? Read(row[i], p.ParameterType) : Default(p)).ToArray();
+    }
+
+    private static object? Read(JsonElement cell, Type type)
+    {
+        try
+        {
+            object? value = cell.Deserialize(type, Json);
+            Check(cell, type);
+            return value;
+        }
+        catch (Exception error) when (error is JsonException or NotSupportedException or InvalidOperationException)
+        {
+            throw new ArgumentException($"Proof Harness cannot pass {cell.GetRawText()} as {type}: {error.Message}");
+        }
+    }
+
+    // The JSON reader rounds, skips a property without a setter and leaves a zero for a missing one. Refuse all three.
+    private static void Check(JsonElement cell, Type type)
+    {
+        type = Nullable.GetUnderlyingType(type) ?? type;
+        if (cell.ValueKind == JsonValueKind.Null) return;
+        if (cell.ValueKind == JsonValueKind.Number)
+        {
+            string wanted = Plain(cell.GetRawText());
+            if (type == typeof(decimal) ? wanted != Plain(cell.GetDecimal().ToString(CultureInfo.InvariantCulture)) :
+                !wanted.Contains('.') && (type == typeof(double) || type == typeof(float) || type == typeof(Half)) &&
+                wanted != Show(cell.Deserialize(type, Json)))
+                throw new JsonException("it would be rounded");
+            return;
+        }
+        if (type.IsEnum)
+        {
+            string name = cell.GetString()!;
+            if (!Enum.GetNames(type).Contains(name) && Show(cell.Deserialize(type, Json)) != Quoted(name))
+                throw new JsonException("no value has exactly this name");
+            return;
+        }
+        JsonTypeInfo info = Json.GetTypeInfo(type);
+        if (cell.ValueKind == JsonValueKind.Array && info.Kind == JsonTypeInfoKind.Enumerable &&
+            Generic(type, typeof(IEnumerable<>)) is [var item])
+        {
+            foreach (JsonElement one in cell.EnumerateArray()) Check(one, item);
+            if (IsSet(type) && cell.EnumerateArray().Select(one => one.GetRawText()).Distinct().Count() != cell.GetArrayLength())
+                throw new JsonException("a set holds each item once");
+        }
+        else if (cell.ValueKind == JsonValueKind.Object && info.Kind == JsonTypeInfoKind.Dictionary &&
+            (Generic(type, typeof(IDictionary<,>)) ?? Generic(type, typeof(IReadOnlyDictionary<,>))) is [var key, var held])
+        {
+            foreach (JsonProperty field in cell.EnumerateObject())
+            {
+                Check(field.Value, held);
+                if (key != typeof(string) && key != typeof(object) && Key(JsonSerializer.SerializeToElement(
+                    new Dictionary<string, int> { [field.Name] = 0 }).Deserialize(typeof(Dictionary<,>).MakeGenericType(key, typeof(int)), Json)!) != field.Name)
+                    throw new JsonException($"the key {field.Name} would change");
+            }
+        }
+        else if (cell.ValueKind == JsonValueKind.Object && info.Kind == JsonTypeInfoKind.Object) CheckFields(cell, type, info);
+    }
+
+    private static string Key(object dictionary) => Entries((IEnumerable)dictionary, 0).Single().Name;
+
+    private static void CheckFields(JsonElement cell, Type type, JsonTypeInfo info)
+    {
+        ConstructorInfo[] made = type.GetConstructors();
+        ConstructorInfo? maker = type.GetConstructors(Any).FirstOrDefault(c => c.IsDefined(typeof(JsonConstructorAttribute))) ??
+            (type.IsValueType || made.Any(c => c.GetParameters().Length == 0) ? null : made.FirstOrDefault());
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (JsonProperty field in cell.EnumerateObject())
+        {
+            JsonPropertyInfo? into = info.Properties.FirstOrDefault(p => p.Name.Equals(field.Name, StringComparison.OrdinalIgnoreCase));
+            if (into is null || into.CustomConverter != null) continue;
+            string own = (into.AttributeProvider as MemberInfo)?.Name ?? into.Name;
+            if (!names.Add(own)) throw new JsonException($"the field {field.Name} is given twice");
+            if (into.Set is null && maker?.GetParameters().Any(p => own.Equals(p.Name, StringComparison.OrdinalIgnoreCase)) != true)
+                throw new JsonException($"nothing can set {own}");
+            Check(field.Value, into.PropertyType);
+        }
+        foreach (ParameterInfo needed in maker?.GetParameters() ?? [])
+            if (!needed.HasDefaultValue && !names.Contains(needed.Name!) && Nullable.GetUnderlyingType(needed.ParameterType) is null &&
+                (needed.ParameterType.IsValueType || new NullabilityInfoContext().Create(needed).WriteState == NullabilityState.NotNull))
+                throw new JsonException($"it has no {needed.Name}, which {type.Name} needs");
+    }
+
+    private static Type[]? Generic(Type type, Type wanted) => type.GetInterfaces().Append(type)
+        .FirstOrDefault(t => t.IsGenericType && t.GetGenericTypeDefinition() == wanted)?.GetGenericArguments();
+
+    private static bool IsSet(Type type) => (Generic(type, typeof(ISet<>)) ?? Generic(type, typeof(IReadOnlySet<>))) != null;
+
+    // Only the application's own call can raise. Describing its result cannot.
+    private static string Call(object? receiver, MethodInfo method, object?[] inputs, out string? shown)
+    {
+        object? value;
+        shown = null;
+#if PROOF_HARNESS_THREADS
+        ProofHarnessCaller.Begin();
+#endif
+        try
+        {
+            value = method.Invoke(receiver, BindingFlags.DoNotWrapExceptions, null, inputs, null);
+#if PROOF_HARNESS_THREADS
+            ProofHarnessCaller.Await(value);
+#endif
+            value = Result(value);
+        }
+        catch (Exception error)
+        {
+            return $"{{\"$raised\":{Quoted(error.GetType().Name)},\"message\":{Quoted(error.Message)}}}";
+        }
+#if PROOF_HARNESS_THREADS
+        finally
+        {
+            ProofHarnessCaller.End();
+        }
+#endif
+        shown = Show(value);
+        return $"{{\"$return\":{shown}}}";
+    }
+
+    // A value with no exact JSON form. A cycle spoils the whole result, anything else only its own place.
+    private sealed class Unsupported(string reason, bool whole = false) : Exception(reason)
+    {
+        internal bool Whole => whole;
+    }
+
+    private static string Quoted(string text) => $"\"{JsonEncodedText.Encode(text, Json.Encoder)}\"";
+
+    private static string Show(object? value, int depth = 0)
+    {
+        try
+        {
+            if (depth > 64) throw new Unsupported($"{value?.GetType().Name}: nested too deeply", true);
+            return Describe(value, depth);
+        }
+        catch (Exception error) when (error is not Unsupported { Whole: true } || depth == 0)
+        {
+            string reason = error is Unsupported ? error.Message : $"{value!.GetType().Name}: {error.Message.Split('\n')[0]}";
+            return $"{{\"$unsupported\":{Quoted(reason)}}}";
+        }
+    }
+
+    // An object of the application's own must not read as one of the caller's markers.
+    private static string Fields(IEnumerable<(string Name, string Text)> fields)
+    {
+        (string Name, string Text)[] all = fields.ToArray();
+        if (all.GroupBy(f => f.Name).FirstOrDefault(g => g.Count() > 1) is { } twice)
+            throw new Unsupported($"object: two fields or keys named {twice.Key}");
+        if (all is [("$decimal" or "$text" or "$unsupported", ['"', ..])]) throw new Unsupported($"object: the key {all[0].Name}");
+        return $"{{{string.Join(",", all.Select(f => $"{Quoted(f.Name)}:{f.Text}"))}}}";
+    }
+
+    // Digit by digit, without an exponent or a trailing zero.
+    private static string Plain(string text)
+    {
+        string[] parts = text.ToUpperInvariant().Split('E');
+        string sign = parts[0].StartsWith('-') ? "-" : "";
+        string[] digits = parts[0].TrimStart('-').Split('.');
+        string all = digits[0] + (digits.Length > 1 ? digits[1] : "");
+        int point = digits[0].Length + (parts.Length > 1 ? int.Parse(parts[1], CultureInfo.InvariantCulture) : 0);
+        if (point <= 0) (all, point) = (new string('0', 1 - point) + all, 1);
+        all = all.PadRight(point, '0');
+        string whole = all[..point].TrimStart('0'), rest = all[point..].TrimEnd('0');
+        string plain = (whole == "" ? "0" : whole) + (rest == "" ? "" : "." + rest);
+        return plain == "0" ? plain : sign + plain;
+    }
+
+    private static string Describe(object? value, int depth)
+    {
+        CultureInfo plain = CultureInfo.InvariantCulture;
+        switch (value)
+        {
+            case null: return "null";
+            case bool flag: return flag ? "true" : "false";
+            case string or char or StringBuilder:
+                string text = value.ToString()!;
+                for (int i = 0; i < text.Length; i++)
+                    if (char.IsSurrogatePair(text, i)) i++;
+                    else if (char.IsSurrogate(text[i])) throw new Unsupported($"{value.GetType().Name}: text with half a character");
+                return Quoted(text);
+            // A whole number digit by digit, any other as the shortest text that reads back as this value.
+            case double or float or Half:
+                double number = value is Half half ? (double)half : Convert.ToDouble(value, plain);
+                if (!double.IsFinite(number)) throw new Unsupported($"{value.GetType().Name}: {((IFormattable)value).ToString(null, plain)}");
+                return number == Math.Truncate(number) ? new BigInteger(number).ToString(plain) : Plain(((IFormattable)value).ToString("R", plain));
+            case decimal or sbyte or byte or short or ushort or int or uint or long or ulong or nint or nuint or Int128 or UInt128 or BigInteger:
+                return ((IFormattable)value).ToString(null, plain);
+            case ITuple tuple: return Items(Enumerable.Range(0, tuple.Length).Select(i => tuple[i]), depth);
+            case JsonDocument document: return Describe(document.RootElement, depth);
+            case System.Text.Json.Nodes.JsonNode node: return Describe(JsonSerializer.SerializeToElement(node, Json), depth);
+            case JsonElement json: return json.ValueKind switch
+            {
+                JsonValueKind.Object => Fields(json.EnumerateObject().Select(f => (f.Name, Show(f.Value, depth + 1)))),
+                JsonValueKind.Array => Items(json.EnumerateArray().Cast<object>(), depth),
+                JsonValueKind.String => Describe(json.GetString(), depth),
+                JsonValueKind.Number => Plain(json.GetRawText()),
+                _ => json.GetRawText(),
+            };
+        }
+        Type type = value.GetType();
+        JsonTypeInfo info = Json.GetTypeInfo(type);
+        if (info.Kind == JsonTypeInfoKind.Dictionary) return Fields(Entries((IEnumerable)value, depth));
+        if (info.Kind == JsonTypeInfoKind.Enumerable)
+        {
+            if (value is not IEnumerable items) throw new Unsupported($"{type.Name}: not a list");
+            if (!IsSet(type) || type.Name is "SortedSet`1" or "ImmutableSortedSet`1") return Items(items.Cast<object?>(), depth);
+            // A set without an order of its own is sorted by the text of its items.
+            return $"[{string.Join(",", items.Cast<object?>().Select(i => Show(i, depth + 1)).OrderBy(Encoding.UTF8.GetBytes, Comparer<byte[]>.Create((a, b) => a.AsSpan().SequenceCompareTo(b))))}]";
+        }
+        if (info.Kind == JsonTypeInfoKind.None) return Describe(JsonSerializer.SerializeToElement(value, type, Json), depth);
+        if (!type.IsValueType && type.Namespace?.Split('.')[0] == "System") throw new Unsupported($"{type.Name}: not a value");
+        (string Name, string Text)[] fields = info.Properties.Where(p => p.Get != null).Select(p => (p, held: p.Get!(value)))
+            .Where(f => f.p.ShouldSerialize?.Invoke(value, f.held) != false)
+            .Select(f => (f.p.Name, f.p.CustomConverter is { } own ? Show(JsonSerializer.SerializeToElement(f.held, f.p.PropertyType,
+                new JsonSerializerOptions(Json) { Converters = { [0] = own } }), depth + 1) : Show(f.held, depth + 1))).ToArray();
+        for (Type? t = type.BaseType; t != null && t != typeof(object); t = t.BaseType)
+        {
+            // One of a fixed set of classes is also known by which one it is.
+            JsonDerivedType declared = Json.GetTypeInfo(t).PolymorphismOptions?.DerivedTypes.FirstOrDefault(d => d.DerivedType == type) ?? default;
+            if (declared.TypeDiscriminator is { } mark)
+                return Fields(fields.Prepend((Json.GetTypeInfo(t).PolymorphismOptions!.TypeDiscriminatorPropertyName, Show(mark, depth + 1))));
+            if (t.IsAbstract && t.GetConstructors(Any).Where(c => !c.IsStatic && !(c.GetParameters() is [var copy] && copy.ParameterType == t)).All(c => c.IsPrivate))
+                return fields.Length == 0 ? Quoted(type.Name) : Fields([(type.Name, Fields(fields))]);
+        }
+        return fields.Length > 0 ? Fields(fields) : throw new Unsupported($"{type.Name}: no public fields to show");
+    }
+
+    private static string Items(IEnumerable<object?> items, int depth) => $"[{string.Join(",", items.Select(i => Show(i, depth + 1)))}]";
+
+    private static IEnumerable<(string Name, string Text)> Entries(IEnumerable entries, int depth)
+    {
+        foreach (object entry in entries)
+        {
+            Type type = entry.GetType();
+            string key = Show(entry is DictionaryEntry one ? one.Key : type.GetProperty("Key")!.GetValue(entry), depth + 1);
+            if (key[0] is '{' or '[') throw new Unsupported("object: a key that is not text or a number");
+            object? value = entry is DictionaryEntry two ? two.Value : type.GetProperty("Value")!.GetValue(entry);
+            yield return (key[0] == '"' ? JsonSerializer.Deserialize<string>(key)! : key, Show(value, depth + 1));
+        }
+    }
+
+    // One byte read ahead tells binary requests from JSON.
+    private sealed class Pushed(int first, Stream rest) : Stream
+    {
+        private int _first = first;
+        public override int Read(byte[] bytes, int offset, int count) => Read(bytes.AsSpan(offset, count));
+        public override int Read(Span<byte> bytes)
+        {
+            if (_first < 0 || bytes.IsEmpty) return rest.Read(bytes);
+            bytes[0] = (byte)_first;
+            _first = -1;
+            return 1;
+        }
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override void Flush() { }
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] bytes, int offset, int count) => throw new NotSupportedException();
+    }
+
+    // Bind and type-check once. No reflection or boxing in the integer row loop.
+    private static bool Serve(object? target, MethodInfo method)
+    {
+        using var input = Console.OpenStandardInput();
+        int first = input.ReadByte();
+        if (first < 0) return true;
+        if (target is Delegate registered) Callable(registered.Method);
+        Callable(method);
+        using var source = new Pushed(first, input);
+        if (Actions() is { } plan)
+        {
+            if (target is not Delegate) throw new ArgumentException("Register a factory for a sequence of calls");
+            return ServeValues(source, row => Sequence(target, method, plan, row));
+        }
+        if (first == '[') return ServeValues(source, row => Call(target, method, Bind(method, row), out _));
+        Expression? receiver = target is null ? null : Expression.Constant(target);
+        ParameterInfo[] parameters = method.GetParameters();
+        var row = Expression.Parameter(typeof(long[]), "row");
+        bool array = parameters.Length == 1 && parameters[0].ParameterType == typeof(long[]);
+        if (method.ContainsGenericParameters || parameters.Length is < 1 or > 256 ||
+            (!array && parameters.Any(p => p.ParameterType != typeof(long) && p.ParameterType != typeof(int))))
+            throw new ArgumentException("Expected int or long arguments, or one long[]");
+        Expression[] inputs = array ? new Expression[] { row } : parameters.Select((p, i) =>
+            (Expression)Expression.ConvertChecked(Expression.ArrayIndex(row, Expression.Constant(i)),
+                p.ParameterType)).ToArray();
+        Expression call = Expression.Call(receiver, method, inputs);
+        if (call.Type.IsGenericType && call.Type.GetGenericTypeDefinition() == typeof(ValueTask<>))
+            call = Expression.Call(typeof(ProofHarness), nameof(Wait), call.Type.GetGenericArguments(), call);
+        else if (call.Type.IsGenericType && call.Type.GetGenericTypeDefinition() == typeof(Task<>))
+            call = Expression.Call(Expression.Call(call, "GetAwaiter", null), "GetResult", null);
+        if (call.Type == typeof(int))
+            call = Expression.Convert(call, typeof(long));
+        bool scalar = call.Type == typeof(long);
+        if (!scalar && call.Type != typeof(long[]))
+            throw new ArgumentException("Expected int, long or long[] observations");
+        var one = scalar ? Expression.Lambda<Func<long[], long>>(call, row).Compile() : null;
+        var many = scalar ? null : Expression.Lambda<Func<long[], long[]>>(call, row).Compile();
+        Span<byte> header = stackalloc byte[24];
+        int width = 0, height = 0;
+        byte[] request = [], response = [];
+        while (true)
+        {
+            int read = source.ReadAtLeast(header, 24, throwOnEndOfStream: false);
+            if (read == 0) return Finish();
+            if (read != 24) throw new EndOfStreamException("Truncated request header");
+            int count = BinaryPrimitives.ReadInt32LittleEndian(header[4..]);
+            int ni = BinaryPrimitives.ReadInt32LittleEndian(header[8..]);
+            int no = BinaryPrimitives.ReadInt32LittleEndian(header[12..]);
+            if (!header[..4].SequenceEqual("RFI1"u8) || count is < 0 or > 65536 ||
+                ni is < 1 or > 256 || no is < 1 or > 256 ||
+                (!array && ni != parameters.Length) || (scalar && no != 1) ||
+                (width != 0 && (width != ni || height != no)))
+                throw new InvalidDataException("Invalid Proof Harness header or method shape");
+            width = ni;
+            height = no;
+            int inputBytes = count * (ni + 1) * 8, outputBytes = 24 + count * (no + 1) * 8;
+            if (request.Length < inputBytes) request = new byte[inputBytes];
+            if (response.Length < outputBytes) response = new byte[outputBytes];
+            source.ReadExactly(request.AsSpan(0, inputBytes));
+            "RFO1"u8.CopyTo(header);
+            header.CopyTo(response);
+            int src = 0, dst = 24;
+            var values = new long[ni];
+            for (int n = 0; n < count; n++)
+            {
+                request.AsSpan(src, 8).CopyTo(response.AsSpan(dst));
+                src += 8;
+                dst += 8;
+                if (array) values = new long[ni];
+                for (int i = 0; i < ni; i++, src += 8)
+                    values[i] = BinaryPrimitives.ReadInt64LittleEndian(request.AsSpan(src));
+                if (one != null)
+                {
+                    BinaryPrimitives.WriteInt64LittleEndian(response.AsSpan(dst), one(values));
+                    dst += 8;
+                }
+                else
+                {
+                    long[] observed = many!(values);
+                    if (no == 1) throw new InvalidDataException("Expected a number, not a list of one");
+                    if (observed.Length != no) throw new InvalidDataException("Wrong observation count");
+                    foreach (long value in observed)
+                    {
+                        BinaryPrimitives.WriteInt64LittleEndian(response.AsSpan(dst), value);
+                        dst += 8;
+                    }
+                }
+            }
+            Output.Write(response, 0, outputBytes);
+            Output.Flush();
+        }
+    }
+}
+#endif

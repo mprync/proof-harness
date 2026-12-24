@@ -1,0 +1,19 @@
+{
+  "reuse": true,
+  "database": {
+    "server": "$ENV:PROOF_HARNESS_SERVER",
+    "engine": "dynamodb",
+    "schema": [["CreateTable", {"TableName": "{name}-account", "AttributeDefinitions": [{"AttributeName": "id", "AttributeType": "N"}], "KeySchema": [{"AttributeName": "id", "KeyType": "HASH"}], "BillingMode": "PAY_PER_REQUEST"}]],
+    "env": {"URL": "{url}", "NAME": "{name}"}
+  },
+  "reset": [
+    ["PutItem", {"TableName": "{name}-account", "Item": {"id": {"N": 1}, "balance": {"N": "$0"}}}]
+  ],
+  "steps": [
+    {"together": [
+      [{"http": "POST /withdraw", "json": {"amount": "$1"}, "take": ["status"]}],
+      [{"http": "POST /withdraw", "json": {"amount": "$2"}, "take": ["status"]}]
+    ]},
+    {"read": ["GetItem", {"TableName": "{name}-account", "Key": {"id": {"N": 1}}, "ConsistentRead": true}], "take": ["?/Item/balance/N"]}
+  ]
+}

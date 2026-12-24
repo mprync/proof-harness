@@ -1,0 +1,18 @@
+{
+  "port": 8181,
+  "is": ["GET /ping", {"/headers/x-influxdb-version": "3\\..*"}],
+  "headers": {"Authorization": "Bearer {password}"},
+  "place": "/?db={name}",
+  "create": [["POST /api/v3/configure/database", {"db": "{name}"}]],
+  "drop": [
+    {
+      "list": "GET /api/v3/configure/database?format=json",
+      "label": "/iox::database",
+      "do": "DELETE /api/v3/configure/database?db={item}"
+    }
+  ],
+  "read": "GET /api/v3/query_sql?format=json&q={statement}",
+  "reads": "(?i)\\s*(SELECT|WITH|SHOW)\\b.*",
+  "documents": "",
+  "literal": {"quote": "\""}
+}

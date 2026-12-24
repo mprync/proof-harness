@@ -1,0 +1,17 @@
+{
+  "needs": ["docker:firebirdsql/firebird:5"],
+  "server": {"port": 3050, "address": "firebird://SYSDBA:{password}@{host}:{port}/tmp", "env": {"FIREBIRD_ROOT_PASSWORD": "{password}"}},
+  "database": {
+    "scenario": {"server": "$ENV:PROOF_HARNESS_SERVER"},
+    "schema": ["CREATE TABLE note (id INTEGER PRIMARY KEY, amount NUMERIC(18, 4), total BIGINT, words BLOB SUB_TYPE TEXT); INSERT INTO note VALUES (1, 0, 0, '');"],
+    "write": ["UPDATE note SET words = ?", "$0"],
+    "read": "SELECT words FROM note",
+    "take": "/0/WORDS",
+    "values": ["Ångström; 'x'", null],
+    "more": [
+      {"write": ["UPDATE note SET amount = ?", "$0"], "read": "SELECT amount FROM note", "take": "/0/AMOUNT", "values": [0.10, 12345678901234.5678, null]},
+      {"write": ["UPDATE note SET total = ?", "$0"], "read": "SELECT total FROM note", "take": "/0/TOTAL", "values": [9007199254740993, -1]}
+    ],
+    "wrong": ["INSERT INTO note (id) VALUES (?)", 1]
+  }
+}

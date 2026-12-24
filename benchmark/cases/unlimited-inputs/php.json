@@ -1,0 +1,3 @@
+{"version": 1, "global": [], "flows": [
+  {"id": "fee", "contract": "fee.rf", "dependencies": [], "watch": [], "worker": ["php", "app.php"], "call": {"name": "fee"}, "count": 1000, "seed": 1}
+]}

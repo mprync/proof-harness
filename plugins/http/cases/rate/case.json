@@ -1,0 +1,12 @@
+{
+  "covers": "a program that asks another HTTP service for a rate",
+  "runs": [
+    {"name": "correct", "command": ["prove", "rate.rf", "--http", "rate.json", "python3", "shop.py"], "expect": {"status": "pass", "rows": 24}},
+    {"name": "forgets the fee", "edit": {"shop.py": ["int(reply.headers[\"X-Fee\"])", "0"]},
+     "command": ["prove", "rate.rf", "--http", "rate.json", "python3", "shop.py"], "expect": {"status": "fail"}, "because": "price"},
+    {"name": "sends another amount", "edit": {"shop.py": ["{\"amount\": amount}", "{\"amount\": 1}"]},
+     "command": ["prove", "rate.rf", "--http", "rate.json", "python3", "shop.py"], "expect": {"status": "fail"}, "because": "sent"},
+    {"name": "hides that the rate is missing", "edit": {"shop.py": ["print(0)", "print(amount)"]},
+     "command": ["prove", "rate.rf", "--http", "rate.json", "python3", "shop.py"], "expect": {"status": "fail"}, "because": "price"}
+  ]
+}

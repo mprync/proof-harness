@@ -1,0 +1,14 @@
+{
+  "covers": "ScyllaDB: a keyspace for each run, exact decimals and every order of two requests",
+  "needs": ["python", "docker:scylladb/scylla:6.2"],
+  "inputs": ["agent/databases.py", "agent/together.py", "agent/db_store.py", "agent/db_cassandra.py", "benchmark/apps/stores"],
+  "runs": [
+    {"name": "correct", "command": ["prove", "proof.json"], "expect": {"status": "pass", "rows": 16}},
+    {"name": "read, change and write", "edit": {"bank.py": ["WHERE id = 1 IF balance = ?\", [balance - amount, balance])\n        if done[0][0]:", "WHERE id = 1\", [balance - amount])\n        if not done:"], "withdraw.rf": ["100.00..100.01", "100.01..100.01"]},
+     "command": ["prove", "proof.json"], "expect": {"status": "fail"}, "because": "balance"},
+    {"name": "a cent is lost", "edit": {"bank.py": ["[balance - amount,", "[round(balance - amount, 1),"], "withdraw.rf": ["100.00..100.01", "100.01..100.01"]},
+     "command": ["prove", "proof.json"], "expect": {"status": "fail"}, "because": "balance"},
+    {"name": "a name is lost", "edit": {"bank.py": ["SET balance = ? WHERE", "SET owner = null, balance = ? WHERE"], "withdraw.rf": ["100.00..100.01", "100.01..100.01"]},
+     "command": ["prove", "proof.json"], "expect": {"status": "fail"}, "because": "owner"}
+  ]
+}

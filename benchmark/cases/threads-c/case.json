@@ -1,0 +1,213 @@
+{
+  "covers": "Two callers at once on one C object: many runs, each under ThreadSanitizer",
+  "parts": 4,
+  "needs": [
+    "c"
+  ],
+  "inputs": [
+    "agent/hooks.py",
+    "agent/hook.*.in",
+    "agent/threads.*.in"
+  ],
+  "runs": [
+    {
+      "name": "correct",
+      "command": [
+        "prove",
+        "account.rf",
+        "--hook",
+        "account.c:account_new"
+      ],
+      "expect": {
+        "status": "pass",
+        "rows": 72,
+        "coverage": "sampled"
+      }
+    },
+    {
+      "name": "lost update",
+      "edit": {
+        "account.c": [
+          "account->balance = ++balance;",
+          "pthread_mutex_unlock(&account->lock);\n    pthread_mutex_lock(&account->lock);\n    account->balance = ++balance;"
+        ]
+      },
+      "command": [
+        "prove",
+        "account.rf",
+        "--hook",
+        "account.c:account_new"
+      ],
+      "expect": {
+        "status": "fail"
+      },
+      "because": "\"balance\""
+    },
+    {
+      "name": "double spend",
+      "edit": {
+        "account.c": [
+          "        left = account->balance -= amount;",
+          "        pthread_mutex_unlock(&account->lock);\n    pthread_mutex_lock(&account->lock);\n    left = account->balance -= amount;"
+        ]
+      },
+      "command": [
+        "prove",
+        "account.rf",
+        "--hook",
+        "account.c:account_new"
+      ],
+      "expect": {
+        "status": "fail"
+      },
+      "because": "\"balance\": -1"
+    },
+    {
+      "name": "torn read",
+      "edit": {
+        "account.c": [
+          "totals.saved = account->saved;",
+          "pthread_mutex_unlock(&account->lock);\n    pthread_mutex_lock(&account->lock);\n    totals.saved = account->saved;"
+        ]
+      },
+      "command": [
+        "prove",
+        "account.rf",
+        "--hook",
+        "account.c:account_new"
+      ],
+      "expect": {
+        "status": "fail"
+      },
+      "because": "totals"
+    },
+    {
+      "name": "unsafe lazy start of what every account uses",
+      "edit": {
+        "account.c": [
+          "    pthread_mutex_lock(&other);\n    if (!counter) counter = calloc(1, sizeof *counter);  // Only one counter.\n    pthread_mutex_unlock(&other);\n",
+          "    if (!counter) counter = calloc(1, sizeof *counter);\n"
+        ]
+      },
+      "command": [
+        "prove",
+        "account.rf",
+        "--hook",
+        "account.c:account_new"
+      ],
+      "expect": {
+        "status": "fail"
+      },
+      "because": "for the first time in this process"
+    },
+    {
+      "name": "two atomic steps instead of one",
+      "edit": {
+        "account.c": [
+          "return atomic_fetch_add(counter, 1) + 1;",
+          "int ticket = atomic_load(counter) + 1;\n    atomic_store(counter, ticket);\n    return ticket;"
+        ]
+      },
+      "command": [
+        "prove",
+        "account.rf",
+        "--hook",
+        "account.c:account_new"
+      ],
+      "expect": {
+        "status": "fail"
+      },
+      "because": "ticket"
+    },
+    {
+      "name": "data race",
+      "edit": {
+        "account.c": [
+          "    pthread_mutex_lock(&account->lock);\n    int balance = account->balance;\n    account->balance = ++balance;\n    pthread_mutex_unlock(&account->lock);\n",
+          "    int balance = account->balance;\n    account->balance = ++balance;\n"
+        ]
+      },
+      "command": [
+        "prove",
+        "account.rf",
+        "--hook",
+        "account.c:account_new"
+      ],
+      "expect": {
+        "status": "fail"
+      },
+      "because": "data race: "
+    },
+    {
+      "name": "deadlock",
+      "edit": {
+        "account.c": [
+          "    if (!counter) counter = calloc(1, sizeof *counter);  // Only one counter.\n",
+          "    pthread_mutex_lock(&account->lock);\n    if (!counter) counter = calloc(1, sizeof *counter);\n    pthread_mutex_unlock(&account->lock);\n"
+        ]
+      },
+      "command": [
+        "prove",
+        "account.rf",
+        "--hook",
+        "account.c:account_new"
+      ],
+      "expect": {
+        "status": "fail"
+      },
+      "because": "deadlock: "
+    },
+    {
+      "name": "correct with a large first allocation and a spin lock",
+      "command": [
+        "prove",
+        "tickets.rf",
+        "--hook",
+        "tickets.c:machine_new"
+      ],
+      "expect": {
+        "status": "pass",
+        "rows": 9,
+        "coverage": "sampled"
+      }
+    },
+    {
+      "name": "unsafe lazy start behind a long first part",
+      "edit": {
+        "tickets.c": [
+          "    if (!sales) {\n",
+          "    {\n"
+        ]
+      },
+      "command": [
+        "prove",
+        "tickets.rf",
+        "--hook",
+        "tickets.c:machine_new"
+      ],
+      "expect": {
+        "status": "fail"
+      },
+      "because": "for the first time in this process"
+    },
+    {
+      "name": "spin lock that two callers can enter",
+      "edit": {
+        "tickets.c": [
+          "while (atomic_exchange(&machine->busy, 1)) {}",
+          "while (atomic_load(&machine->busy)) {}\n    atomic_store(&machine->busy, 1);"
+        ]
+      },
+      "command": [
+        "prove",
+        "tickets.rf",
+        "--hook",
+        "tickets.c:machine_new"
+      ],
+      "expect": {
+        "status": "fail"
+      },
+      "because": "ticket"
+    }
+  ]
+}

@@ -1,0 +1,19 @@
+{
+  "covers": "Two people who edit one payment in two pages of Chrome and Firefox, and what is committed",
+  "needs": ["node", "chrome", "firefox"],
+  "memory": 1500,
+  "folder": "examples/payments",
+  "inputs": ["agent/browser", "agent/databases.py"],
+  "runs": [
+    {"name": "correct", "command": ["prove", "form.rf", "--http", "form.json", "node", "server.mjs", "{db}"],
+     "expect": {"status": "pass", "rows": 8}},
+    {"name": "a stale write wins", "edit": {"server.mjs": ["WHERE id=? AND version=?", "WHERE id=? AND version>=?"]},
+     "command": ["prove", "form.rf", "--http", "form.json", "node", "server.mjs", "{db}"], "expect": {"status": "error"}, "because": "PUT /payments/1"},
+    {"name": "a stale write is refused but saved", "edit": {"server.mjs": ["reply.writeHead(changes ? 200 : 412).end()", "if (!changes) db.prepare('UPDATE payments SET amount=? WHERE id=?').run(amount, id)\n    reply.writeHead(changes ? 200 : 412).end()"]},
+     "command": ["prove", "form.rf", "--http", "form.json", "node", "server.mjs", "{db}"], "expect": {"status": "fail"}, "because": "final_amount"},
+    {"name": "the page hides the conflict", "edit": {"form.js": ["412: 'Conflict'", "412: 'Saved'"]},
+     "command": ["prove", "form.rf", "--http", "form.json", "node", "server.mjs", "{db}"], "expect": {"status": "fail"}, "because": "told_b"},
+    {"name": "the page keeps the old amount", "edit": {"form.js": ["  await show()\n  notice", "  if (reply.ok) await show()\n  notice"]},
+     "command": ["prove", "form.rf", "--http", "form.json", "node", "server.mjs", "{db}"], "expect": {"status": "fail"}, "because": "shown_b"}
+  ]
+}

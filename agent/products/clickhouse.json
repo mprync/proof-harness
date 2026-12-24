@@ -1,0 +1,17 @@
+{
+  "port": 8123,
+  "is": ["GET /?query=SELECT%201", {"/headers/x-clickhouse-server-display-name": ".+"}],
+  "place": "/?database={name}",
+  "create": ["CREATE DATABASE {name}"],
+  "drop": [
+    {"list": "SELECT name FROM system.databases", "label": "/0", "do": "DROP DATABASE IF EXISTS {item} SYNC"}
+  ],
+  "statement": ["POST /?wait_end_of_query=1&async_insert=0&mutations_sync=2&alter_sync=2", "{statement}"],
+  "read": [
+    "POST /?wait_end_of_query=1&readonly=2&default_format=JSONCompactEachRow&output_format_json_quote_64bit_integers=0&output_format_json_quote_decimals=0&output_format_json_quote_denormals=1",
+    "{statement}"
+  ],
+  "reads": "(?i)\\s*(SELECT|WITH|SHOW|DESCRIBE|EXISTS)\\b.*",
+  "rows": "lines",
+  "literal": {"quote": "'", "decimal": "CAST('{value}' AS Decimal(76, {scale}))"}
+}

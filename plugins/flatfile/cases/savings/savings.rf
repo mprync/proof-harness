@@ -1,0 +1,5 @@
+flow savings
+in amount 0..20
+in rate 0..5
+out exit = 0
+out stored = amount * 100 + amount * rate

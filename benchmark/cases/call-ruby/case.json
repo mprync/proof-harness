@@ -1,0 +1,15 @@
+{
+  "covers": "Ruby methods called directly, with whole numbers, money, listed values and errors",
+  "needs": ["ruby"],
+  "folder": "examples/price",
+  "runs": [
+    {"name": "total", "command": ["prove", "price.rf", "--call", "shop.rb:total"], "expect": {"status": "pass", "rows": 1001}},
+    {"name": "fee", "command": ["prove", "fee.rf", "--call", "shop.rb:fee"], "expect": {"status": "pass", "rows": 1506}},
+    {"name": "one too many", "edit": {"shop.rb": ["subtotal + 7", "subtotal + 8"]},
+     "command": ["prove", "price.rf", "--call", "shop.rb:total"], "expect": {"status": "fail"}, "because": "total"},
+    {"name": "half a cent up", "edit": {"shop.rb": [":half_even", ":half_up"]},
+     "command": ["prove", "fee.rf", "--call", "shop.rb:fee"], "expect": {"status": "fail"}, "because": "fee"},
+    {"name": "another error", "edit": {"shop.rb": ["raise ValueError, ", "raise ArgumentError, "]},
+     "command": ["prove", "fee.rf", "--call", "shop.rb:fee"], "expect": {"status": "fail"}, "because": "raised ArgumentError"}
+  ]
+}

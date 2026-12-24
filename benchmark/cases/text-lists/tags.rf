@@ -1,0 +1,7 @@
+flow tags
+in words list(0..3, "red" "Blue" " blue" "é" "")
+in separator text(1..2, ",;")
+let kept = sort(unique([lower(trim(w)) for w in words if trim(w) != ""]))
+out line = join(kept, separator)
+out count = len(kept)
+out longest = if(len(kept) == 0, 0, max([len(w) for w in kept] + [0]))

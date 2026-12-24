@@ -1,0 +1,9 @@
+{
+  "reuse": true,
+  "clock": "2024-03-01T08:30:00Z",
+  "services": {"bank": {"env": "BANK_URL", "replies": [{"on": "POST /charge"}]}},
+  "steps": [
+    {"http": "POST /pay", "json": "$0", "take": ["status"]},
+    {"service": "bank", "take": ["count"]}
+  ]
+}

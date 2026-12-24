@@ -1,0 +1,9 @@
+# A price in euros, with the fee that the rate service names in a header. Without a rate the shop shows none.
+flow rate
+in amount 1..3
+in rate 2..3
+in fee 0..1
+in down bool
+out price = if(down, 0, amount * rate + fee)
+out asked = 1
+out sent = amount

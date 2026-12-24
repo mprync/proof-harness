@@ -1,0 +1,23 @@
+{
+  "covers": "MariaDB: a private database for each run, exact values, commits and every order of two requests",
+  "needs": ["python", "docker:mariadb:11.8"],
+  "folder": "benchmark/apps/bank",
+  "inputs": ["agent/databases.py", "agent/db_mysql.py", "agent/together.py"],
+  "runs": [
+    {"name": "correct", "command": ["prove", "proof.json"], "expect": {"status": "pass", "rows": 16, "coverage": "exhaustive"}},
+    {"name": "a write that no step reads is not told", "edit": {
+        "withdraw.json": ["balance decimal(12, 2) NOT NULL)\"]", "balance decimal(12, 2) NOT NULL)\", \"CREATE TABLE log (id int)\"]"],
+        "bank.py": ["    db.execute(\"COMMIT\")", "    db.execute(\"INSERT INTO log VALUES (1)\")\n    db.execute(\"COMMIT\")"], "withdraw.rf": ["100.00..100.01", "100.01..100.01"]},
+     "command": ["prove", "proof.json"], "expect": {"status": "pass", "notes": {"BANK-WITHDRAW": ["the application changed what no step reads: log"]}}},
+    {"name": "every order is claimed though a trigger runs", "edit": {"withdraw.json": ["balance decimal(12, 2) NOT NULL)\"]", "balance decimal(12, 2) NOT NULL)\", \"CREATE TABLE log (id int)\", \"CREATE TRIGGER noted AFTER UPDATE ON account FOR EACH ROW INSERT INTO log VALUES (1)\"]"]},
+     "command": ["prove", "proof.json"], "expect": {"status": "pass", "coverage": "sampled"}},
+    {"name": "a withdrawal is lost", "edit": {"bank.py": ["    db.execute(BEGIN)\n    balance = db.query(f\"SELECT balance FROM account{HINT} WHERE id = 1{LOCK}\")[0][0]\n", "    balance = db.query(f\"SELECT balance FROM account{HINT} WHERE id = 1{LOCK}\")[0][0]\n    db.execute(BEGIN)\n"], "withdraw.rf": ["100.00..100.01", "100.01..100.01"]},
+     "command": ["prove", "proof.json"], "expect": {"status": "fail"}, "because": "balance"},
+    {"name": "never committed", "edit": {"bank.py": ["\"COMMIT\"", "\"ROLLBACK\""], "withdraw.rf": ["100.00..100.01", "100.01..100.01"]},
+     "command": ["prove", "proof.json"], "expect": {"status": "fail"}, "because": "balance"},
+    {"name": "a cent is lost", "edit": {"bank.py": ["[balance - amount]", "[round(balance - amount, 1)]"], "withdraw.rf": ["100.00..100.01", "100.01..100.01"]},
+     "command": ["prove", "proof.json"], "expect": {"status": "fail"}, "because": "balance"},
+    {"name": "a name is damaged", "edit": {"bank.py": ["SET balance = ?", "SET owner = 'Zoe', balance = ?"], "withdraw.rf": ["100.00..100.01", "100.01..100.01"]},
+     "command": ["prove", "proof.json"], "expect": {"status": "fail"}, "because": "owner"}
+  ]
+}

@@ -1,0 +1,20 @@
+{
+  "reuse": true,
+  "database": {
+    "engine": "mongodb",
+    "server": "$ENV:PROOF_HARNESS_SERVER",
+    "schema": [{"create": "account"}],
+    "env": {"URL": "{url}", "NAME": "{name}"}
+  },
+  "reset": [
+    {"delete": "account", "deletes": [{"q": {}, "limit": 0}]},
+    {"insert": "account", "documents": [{"_id": 1, "owner": "$3", "balance": {"$numberDecimal": "$0"}}]}
+  ],
+  "steps": [
+    {"together": [
+      [{"http": "POST /withdraw", "json": {"amount": "$1"}, "take": ["status"]}],
+      [{"http": "POST /withdraw", "json": {"amount": "$2"}, "take": ["status"]}]
+    ], "retries": 1},
+    {"read": {"find": "account"}, "take": ["/0/balance", "/0/owner", "?/0/note"]}
+  ]
+}

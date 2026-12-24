@@ -1,0 +1,12 @@
+{
+  "names": "passw|passphrase|passcode|secret|token|api_?key|access_?key|private_?key|credential|authori[sz]ation|cookie|session_?(id|key)|jwt|bearer|signature|\\bcsrf|^(headers?|env|environ|environment|auth|pin|otp|cvv|cvc|ssn|dob|iban)$|e_?mail|phone|birth|passport|national_?(id|insurance)|card_?(number|no)$|^(first|last|sur|full)_?name$|^HTTP_",
+  "values": {
+    "a signed token": "\\beyJ[\\w-]{8,}\\.[\\w-]{8,}",
+    "a key": "\\b(sk|pk|rk)_(live|test)_\\w{8,}|\\bAKIA[0-9A-Z]{12,}|\\bgh[pousr]_\\w{20,}|\\bxox[abprs]-[\\w-]{10,}|-----BEGIN [A-Z ]*PRIVATE KEY",
+    "a password in an address": "://[^/\\s:@]+:[^/\\s@]+@",
+    "an email address": "[\\w.+-]+@(?!example\\.|test\\.|localhost)[\\w-]+(\\.[\\w-]+)*\\.(?!example\\b|test\\b|invalid\\b|localhost\\b)[a-z]{2,}",
+    "an account number": "\\b[A-Z]{2}\\d{2}(?: ?[A-Z0-9]{4}){3,7}(?: ?[A-Z0-9]{1,3})?\\b",
+    "a card number": "\\b[3-6]\\d{3}([ -]?)\\d{4}\\1\\d{4}\\1\\d{1,7}\\b",
+    "a long random value": "\\b(?=\\w*\\d)(?=\\w*[a-z])(?=\\w*[A-Z])\\w{32,}\\b"
+  }
+}

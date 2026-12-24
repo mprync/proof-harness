@@ -1,0 +1,1 @@
+{"reuse": true, "steps": [{"http": "GET /?a=$0&b=$1", "take": [""]}]}

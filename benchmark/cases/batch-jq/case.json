@@ -1,0 +1,10 @@
+{
+  "covers": "A command that answers many inputs in one JSON line",
+  "needs": ["jq"],
+  "folder": "examples/commands",
+  "runs": [
+    {"name": "correct", "command": ["prove", "proof.json"], "expect": {"status": "pass"}},
+    {"name": "no total", "edit": {"proof.json": ["[min,max,add]", "[min,max,max]"]},
+     "command": ["prove", "proof.json"], "expect": {"status": "fail"}, "because": "total"}
+  ]
+}

@@ -1,0 +1,8 @@
+# Two people add to one meter at the same moment. Neither amount may be lost.
+flow withdraw
+in opening 100..100
+in first 1..2
+in second 40..41
+out first_status = 200
+out second_status = 200
+out total = opening + first + second

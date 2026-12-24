@@ -1,0 +1,16 @@
+[package]
+name = "proof-harness-clock"
+version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+edition.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+test = false
+doctest = false
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+proof-harness-time.workspace = true

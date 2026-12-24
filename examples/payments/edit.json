@@ -1,0 +1,18 @@
+{
+  "reuse": true,
+  "schema": ["CREATE TABLE payments(id INTEGER PRIMARY KEY, amount INTEGER, version INTEGER)"],
+  "reset": [
+    ["DELETE FROM payments"],
+    ["INSERT INTO payments VALUES(1, ?, 1), (2, 97, 7)", "$0"]
+  ],
+  "steps": [
+    {"http":"GET /payments/1", "id":"a", "take":["/amount", "@ETag"]},
+    {"http":"GET /payments/1", "id":"b", "take":["/amount", "@ETag"]},
+    {"http":"PUT /payments/1", "headers":{"If-Match":"@a.ETag"}, "json":{"amount":"$1"}, "take":["status"]},
+    {"read":"SELECT amount, version FROM payments WHERE id=1"},
+    {"http":"PUT /payments/1", "headers":{"If-Match":"@b.ETag"}, "json":{"amount":"$2"}, "take":["status"]},
+    {"read":"SELECT amount, version FROM payments WHERE id=1"},
+    {"read":"SELECT amount, version FROM payments WHERE id=2"},
+    {"read":"SELECT count(*) FROM payments"}
+  ]
+}

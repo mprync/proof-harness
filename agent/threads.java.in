@@ -1,0 +1,487 @@
+package proof_harness;
+
+import java.io.*;
+import java.lang.reflect.*;
+import java.math.BigDecimal;
+import java.net.*;
+import java.nio.file.*;
+import java.util.*;
+import java.util.concurrent.*;
+
+/** Two callers at once on one object. Each may stop before any read, write, call or lock of the application's own code. */
+public final class Threads extends Thread {
+    /** What the caller of one application supplies. */
+    public interface Application {
+        Object make() throws Exception;
+        List<Object> run(Object owner, List<?> steps) throws Exception;
+        void close(Object owner) throws Exception;
+        /** The same row, for the classes of another class loader. */
+        Object again(ClassLoader loader) throws Exception;
+    }
+
+    private static final Random CHANCE = new Random(1);  // For the runs that nothing stops.
+    private static final long BEGUN = System.nanoTime();
+    private static final int KNOWN = 65536;  // How many steps of a caller can be stopped at.
+    private static long limit = PROOF_HARNESS_STUCK;
+    private static volatile int arrived;
+    private static volatile Thread harness, reader;  // They make the object and read it afterwards.
+    private static boolean others;  // Whether the application used a thread of its own.
+
+    private final Application application;
+    private final Object owner;
+    private final List<?> steps;
+    private final char name;
+    private final long[] times;  // When each call began and ended.
+    private Threads other;
+    private int stop, count;     // Stop at this step of its own, or never when 0.
+    private int most, met;       // The steps that the other caller may take meanwhile, and how many it had taken at the end of that.
+    private boolean second, inside;
+    private long wait;
+    private List<Object> replies;
+    private String stopped;
+    private String[] path = new String[64];
+    private volatile String place;
+    private volatile int passed;
+    private volatile boolean resting, rested, ended;
+
+    private Threads(Application application, Object owner, List<?> steps, char name) {
+        this.application = application;
+        this.owner = owner;
+        this.steps = steps;
+        this.name = name;
+        times = new long[2 * steps.size()];
+        setDaemon(true);  // A deadlock lasts for ever.
+    }
+
+    /** Called before every step of the application. */
+    public static void point(String place) {
+        Thread now = currentThread();
+        if (!(now instanceof Threads)) others |= harness != null && now != harness && now != reader;
+        else if (((Threads) now).inside) ((Threads) now).step(place);
+    }
+
+    /** Around the application's own call. */
+    public static void begin() {
+        if (!(currentThread() instanceof Threads)) return;
+        Threads own = (Threads) currentThread();
+        if (own.count == 0) own.gate();
+        else own.step("the edge of a call");
+        own.mark();
+        own.inside = true;
+    }
+
+    public static void end() {
+        if (!(currentThread() instanceof Threads)) return;
+        Threads own = (Threads) currentThread();
+        own.inside = false;
+        own.mark();
+    }
+
+    /** Another caller may change the object before anything is read from it. */
+    public static void alone(Object action) {
+        if (currentThread() instanceof Threads)
+            throw new IllegalStateException("with two callers at once, " + action + " must return what it shows");
+    }
+
+    @Override public void run() {
+        try {
+            replies = application.run(owner, steps);
+        } catch (Exception error) {
+            throw new IllegalStateException(error);  // The worker's own handler ends the process.
+        }
+        if (count == 0) gate();
+        ended = true;
+    }
+
+    private void gate() {
+        synchronized (Threads.class) { arrived++; }
+        while (arrived < 2) onSpinWait();
+        while (second && !other.rested && !other.ended) onSpinWait();
+        for (long both = System.nanoTime(); System.nanoTime() - both < wait;) onSpinWait();
+    }
+
+    private void mark() {
+        java.lang.invoke.VarHandle.fullFence();  // What came before is visible to the other caller.
+        long now;
+        do now = System.nanoTime() - BEGUN; while (count > 0 && now <= times[count - 1]);
+        times[count++] = now;
+        java.lang.invoke.VarHandle.fullFence();
+    }
+
+    private void step(String place) {
+        this.place = place;
+        int now = passed + 1;
+        if (now <= KNOWN) {
+            if (now > path.length) path = Arrays.copyOf(path, 2 * path.length);
+            path[now - 1] = place;
+        }
+        passed = now;
+        if (now != stop) return;
+        stopped = shown(place);
+        // Let the other caller go on until it ended or waits for something. One that asks the same again and again waits too.
+        boolean before = !other.resting;
+        resting = true;
+        rested = true;
+        long since = System.nanoTime();
+        int from = other.passed;
+        for (int seen = -1; !other.ended && !(before && other.resting);) {
+            int then = other.passed;
+            if (then != seen) since = System.nanoTime();
+            seen = then;
+            long quiet = System.nanoTime() - since;
+            if (then - from > most || quiet > 100_000_000 || quiet > 100_000 && other.waits()) break;
+            onSpinWait();
+        }
+        met = Math.min(other.passed, from + most);
+        resting = false;
+    }
+
+    private boolean waits() {
+        State state = getState();
+        return state == State.BLOCKED || state == State.WAITING || state == State.TIMED_WAITING;
+    }
+
+    private String stuck() {
+        return name + (ended ? " ended" : place == null ? " does not end" : " does not end after " + shown(place));
+    }
+
+    /** A line has many steps, so each has a number, which says nothing to a person. */
+    private static String shown(String place) { return place.replaceFirst("#\\d+$", ""); }
+
+    private long took() { return count == 0 ? 0 : times[count - 1] - times[0]; }
+
+    /** A capital when a call began and a small letter when it ended. A beginning comes first when the clock cannot tell. */
+    private static String history(Threads[] callers) {
+        StringBuilder text = new StringBuilder();
+        int[] at = {0, 0};
+        while (at[0] < callers[0].count || at[1] < callers[1].count) {
+            long[] next = new long[2];
+            for (int i = 0; i < 2; i++) next[i] = at[i] < callers[i].count ? 2 * callers[i].times[at[i]] + at[i] % 2 : Long.MAX_VALUE;
+            int i = next[1] < next[0] ? 1 : 0;
+            text.append("AaBb".charAt(2 * i + at[i]++ % 2));
+        }
+        return text.toString();
+    }
+
+    /** How the callers meet in one run: B starts this long after A, or each stops at a step of its own, or never when 0. */
+    private static final class Way {
+        final int run, first;
+        final int[] stop = {0, 0};
+        int most = 10_000;
+        boolean natural;
+        long late;
+
+        Way(int run, int first) {
+            this.run = run;
+            this.first = first;
+        }
+
+        Way stopping(int step, int other, int most) {
+            stop[first] = step;
+            stop[1 - first] = other;
+            this.most = most;
+            return this;
+        }
+    }
+
+    /** What came of one run. */
+    private static final class Came {
+        Map<String, Object> schedule = new LinkedHashMap<>();
+        List<List<String>> paths = new ArrayList<>();  // The steps of each caller.
+        int met;  // How many of them the second caller took while the first one stopped.
+        long[] took = {0, 0};
+        boolean broken;
+    }
+
+    private static String order(Way way, Threads[] callers) {
+        StringBuilder order = new StringBuilder("run ").append(way.run);
+        if (way.natural) return order.append(way.late < 0 ? ": A " : ": B ").append(Math.abs(way.late)).append(way.late < 0 ? " ns after B" : " ns after A").toString();
+        String before = ": ";
+        for (Threads caller : List.of(callers[way.first], callers[1 - way.first])) {
+            if (caller.stopped == null) continue;
+            order.append(before).append(caller.name).append(" stops at ").append(caller.stopped);
+            before = ", ";
+        }
+        return before.equals(": ") ? order.append(before).append(callers[way.first].name).append(" first").toString() : order.toString();
+    }
+
+    private static Came broken(Came came, String deadlock) {
+        limit = 1000;  // A second one is no surprise.
+        came.broken = true;
+        came.schedule.put("deadlock", deadlock);
+        return came;
+    }
+
+    /** Run both sequences beside each other once, on a new object. */
+    private static Came once(Application application, List<?> a, List<?> b, List<?> after, Way way) throws Exception {
+        Came came = new Came();
+        harness = currentThread();
+        Object owner = application.make();
+        Threads[] callers = {new Threads(application, owner, a, 'A'), new Threads(application, owner, b, 'B')};
+        arrived = 0;
+        for (int i = 0; i < 2; i++) {
+            callers[i].other = callers[1 - i];
+            callers[i].stop = way.stop[i];
+            callers[i].most = way.most;
+            callers[i].second = !way.natural && i != way.first;
+            callers[i].wait = i == 0 ? -way.late : way.late;
+        }
+        for (Threads caller : callers) caller.start();
+        long since = System.nanoTime();
+        for (Threads caller : callers) caller.join(Math.max(1, limit - (System.nanoTime() - since) / 1_000_000));
+        came.schedule.put("order", order(way, callers));
+        if (callers[0].isAlive() || callers[1].isAlive()) return broken(came, callers[0].stuck() + ", " + callers[1].stuck());
+        came.met = Math.min(callers[way.first].met, KNOWN);
+        for (int i = 0; i < 2; i++) {
+            came.took[i] = callers[i].took();
+            came.paths.add(Arrays.asList(callers[i].path).subList(0, Math.min(callers[i].passed, KNOWN)));
+        }
+        FutureTask<List<Object>> reads = new FutureTask<>(() -> application.run(owner, after));
+        reader = new Thread(reads);
+        reader.setDaemon(true);
+        reader.start();
+        try {
+            came.schedule.put("after", reads.get(limit, TimeUnit.MILLISECONDS));
+        } catch (TimeoutException error) {
+            return broken(came, "the reads after both callers do not end");
+        }
+        application.close(owner);
+        if (others) note("the application also works on threads of its own, and nothing stopped those");
+        came.schedule.put("history", history(callers));
+        came.schedule.put("replies", List.of(callers[0].replies, callers[1].replies));
+        return came;
+    }
+
+    private static Object[] asked;   // The one run of an application that begins again: its Way, as values that every class loader knows.
+    private static boolean unfit;    // Whether that application found a library that only one class loader may have.
+
+    /** Called with everything that the application raises. */
+    public static void raised(Throwable error) {
+        for (Throwable cause = error; cause != null; cause = cause.getCause())
+            unfit |= cause instanceof UnsatisfiedLinkError && String.valueOf(cause.getMessage()).contains("already loaded in another classloader");
+    }
+
+    /**
+     * What the application keeps in static fields, it starts once. Its classes are loaded again, and so have everything still
+     * to start. Null when it has a native library, which Java loads for one class loader only.
+     */
+    @SuppressWarnings("unchecked")
+    private static Came afresh(Application application, Way way) throws Exception {
+        List<URL> places = new ArrayList<>();
+        for (String place : System.getProperty("java.class.path").split(File.pathSeparator)) places.add(Path.of(place).toUri().toURL());
+        ClassLoader before = currentThread().getContextClassLoader();
+        try (URLClassLoader loader = new URLClassLoader(places.toArray(new URL[0]), ClassLoader.getPlatformClassLoader())) {
+            Class<?> threads = loader.loadClass(Threads.class.getName());
+            Field asks = threads.getDeclaredField("asked"), unfit = threads.getDeclaredField("unfit");
+            asks.setAccessible(true);
+            unfit.setAccessible(true);
+            asks.set(null, new Object[] {way.run, way.first, way.stop[way.first], way.stop[1 - way.first], way.most});
+            currentThread().setContextClassLoader(loader);
+            Object[] reply;
+            try {
+                reply = (Object[]) application.again(loader);
+            } catch (InvocationTargetException error) {
+                threads.getMethod("raised", Throwable.class).invoke(null, error.getCause());
+                if (!unfit.getBoolean(null)) throw error;
+                reply = null;
+            }
+            if (unfit.getBoolean(null)) return null;
+            Came came = new Came();
+            came.schedule = (Map<String, Object>) reply[0];
+            came.paths = (List<List<String>>) reply[1];
+            came.broken = (boolean) reply[2];
+            came.schedule.put("order", came.schedule.get("order") + ", for the first time in this process");
+            return came;
+        } finally {
+            currentThread().setContextClassLoader(before);
+        }
+    }
+
+    private static final Set<List<?>> MET = new HashSet<>();
+
+    /**
+     * Which steps, or pairs of steps, get a turn: all of the lowest rank first. A rank that has more than there is room for is
+     * spread evenly, with chances that every run of the proof repeats.
+     */
+    private static List<Integer> choose(List<Integer> ranks, int room) {
+        Random chance = new Random(1);
+        List<Integer> chosen = new ArrayList<>();
+        for (int rank = 0; rank < 4; rank++) {
+            List<Integer> same = new ArrayList<>();
+            for (int i = 0; i < ranks.size(); i++) if (ranks.get(i) == rank) same.add(i);
+            int turns = Math.min(same.size(), room - chosen.size());
+            for (long n = 0; n < turns; n++) {
+                int from = (int) (n * same.size() / turns), to = (int) ((n + 1) * same.size() / turns);
+                chosen.add(same.get(from + chance.nextInt(to - from)));
+            }
+        }
+        return chosen;
+    }
+
+    /** How many earlier steps were at the place of each one, up to 3: a loop comes to the same places again and again. */
+    private static List<Integer> places(List<String> path) {
+        Map<String, Integer> seen = new HashMap<>();
+        List<Integer> ranks = new ArrayList<>();
+        for (String place : path) ranks.add(Math.min(seen.merge(place, 1, Integer::sum) - 1, 3));
+        return ranks;
+    }
+
+    /**
+     * Rank the steps of a first time: those at places that no later time comes to, then everything between the first and the
+     * last step that differs, then the rest. Few of the rest have a turn, because loading takes time.
+     */
+    private static List<Integer> starts(List<String> later, List<String> path) {
+        int from = 0, to = 0, least = Math.min(later.size(), path.size());
+        while (from < least && path.get(from).equals(later.get(from))) from++;
+        while (to < least - from && path.get(path.size() - 1 - to).equals(later.get(later.size() - 1 - to))) to++;
+        Set<String> seen = new HashSet<>(later);
+        List<Integer> ranks = new ArrayList<>();
+        for (int i = 0; i < path.size(); i++) ranks.add(seen.add(path.get(i)) ? 0 : i >= from && i < path.size() - to ? 1 : 2);
+        return choose(ranks, Math.min(PROOF_HARNESS_STARTS, path.size() - Collections.frequency(ranks, 2) + PROOF_HARNESS_REST));
+    }
+
+    /** The runs of one row: every outcome, each with how often it came. */
+    private static final class Row {
+        final Application application;
+        final List<?> a, b, after;
+        final Map<List<Object>, Map<String, Object>> outcomes = new LinkedHashMap<>();
+        final List<Object> schedules = new ArrayList<>();
+        final long[] took = {0, 0};
+        int run;
+        boolean good = true;
+
+        Row(Application application, List<?> a, List<?> b, List<?> after) {
+            this.application = application;
+            this.a = a;
+            this.b = b;
+            this.after = after;
+        }
+
+        /** Null when the application cannot begin again. */
+        Came keep(Came came) {
+            if (came == null) return null;
+            good = !came.broken;
+            if (came.broken) schedules.add(came.schedule);
+            else outcomes.computeIfAbsent(answers(came), same -> came.schedule).merge("times", 1, (x, y) -> (int) x + (int) y);
+            return came;
+        }
+
+        static List<Object> answers(Came came) {
+            return Arrays.asList(came.schedule.get("history"), came.schedule.get("replies"), came.schedule.get("after"));
+        }
+
+        Came once(Way way) throws Exception { return keep(Threads.once(application, a, b, after, way)); }
+
+        /** One caller after the other. */
+        Came alone(int first) throws Exception { return once(new Way(++run, first)); }
+
+        /** Run once with stops. One run in four is left alone: B may start at any moment of A, and A at any of B. */
+        Came stopping(int first, int step, int other, int most) throws Exception {
+            if (run % 4 == 0) {
+                Way way = new Way(++run, 0);
+                way.natural = true;
+                way.late = (long) (CHANCE.nextDouble() * (took[0] + took[1] + 1)) - took[1];
+                Came came = once(way);
+                for (int i = 0; i < 2; i++) took[i] = Math.min(came.took[i], 2 * took[i] + 1000);  // One interruption does not count for much.
+                if (!good) return came;
+            }
+            return once(new Way(++run, first).stopping(step, other, most));
+        }
+    }
+
+    /** Run both sequences beside each other many times. Which call meets which is partly left to chance, so this is a sample. */
+    public static Object sample(Application application, List<?> a, List<?> b, List<?> after, String name) throws Exception {
+        if (asked != null) {
+            Came came = once(application, a, b, after, new Way((int) asked[0], (int) asked[1]).stopping((int) asked[2], (int) asked[3], (int) asked[4]));
+            return new Object[] {came.schedule, came.paths, came.broken};
+        }
+        Row row = new Row(application, a, b, after);
+        long[][] tried = {{0, 0}, {0, 0}, {0, 0}};  // How many stops, pairs of stops and stops in classes that are loaded again, of how many.
+        // One caller after the other. A row that comes back and does the same again has been here before.
+        List<List<String>> alone = new ArrayList<>();
+        List<Object> state = new ArrayList<>(List.of(name));
+        int most = 0;
+        for (int first = 0; first < 2 && row.good; first++) {
+            Came came = row.alone(first);
+            if (!row.good) break;
+            alone.add(came.paths.get(first));
+            state.add(List.of(Row.answers(came), came.paths));
+            for (List<String> path : came.paths) most = Math.max(most, path.size());
+        }
+        boolean explore = row.good && MET.add(state);
+        // One caller that takes many more steps than it ever needs waits in a loop.
+        most = Math.min(10 * most + 1000, 10_000);
+        // Each caller stops at each of its steps until the other ended or waits. Then come pairs: the other caller stops as well,
+        // at one of the steps that it took meanwhile, until the first ended or waits.
+        List<int[]> pairs = new ArrayList<>();
+        List<Integer> ranks = new ArrayList<>();
+        for (int first = 0, left = PROOF_HARNESS_STEPS; first < 2 && explore; first++) {
+            List<Integer> places = places(alone.get(first));
+            tried[0][1] += places.size();
+            List<Integer> turns = choose(places, first == 1 ? left : PROOF_HARNESS_STEPS - Math.min(alone.get(1).size(), PROOF_HARNESS_STEPS / 2));
+            left -= turns.size();
+            for (int at : turns) {
+                Came came = row.stopping(first, at + 1, 0, most);
+                tried[0][0]++;
+                if (!row.good) break;
+                List<Integer> there = places(came.paths.get(1 - first).subList(0, Math.min(came.met, came.paths.get(1 - first).size())));
+                for (int i = 0; i < there.size(); i++) {
+                    pairs.add(new int[] {first, at + 1, i + 1});
+                    ranks.add(Math.max(places.get(at), there.get(i)));
+                }
+            }
+            explore = row.good;
+        }
+        if (explore) {
+            List<Integer> turns = choose(ranks, PROOF_HARNESS_PAIRS);
+            tried[1][0] = turns.size();
+            tried[1][1] = pairs.size();
+            for (int n = 0; n < turns.size() && row.good; n++) {
+                int[] pair = pairs.get(turns.get(n));
+                row.stopping(pair[0], pair[1], pair[2], most);
+            }
+        }
+        // One caller after the other again, here and in classes that are loaded again. When the application does the same in both,
+        // it has nothing left to start, and the runs above say it all. Otherwise the caller that starts it stops there as well,
+        // each time in new classes. Loading takes time, so nothing runs in them that goes the way of an earlier one.
+        state = new ArrayList<>(List.of(name));
+        for (int first = 0; first < 2 && explore && row.good; first++) {
+            Came here = row.alone(first);
+            if (!row.good) break;
+            state.add(List.of(Row.answers(here), here.paths));
+            List<String> later = here.paths.get(first);
+            if (!MET.add(List.of("way", later, here.paths.get(1 - first)))) continue;
+            Came there = row.keep(afresh(application, new Way(++row.run, first)));
+            if (there == null) {
+                note("The application has a native library, so its static fields did not begin again: two callers did not meet in what it starts once.");
+                break;
+            }
+            if (!row.good || here.paths.equals(there.paths) && Row.answers(here).equals(Row.answers(there))) continue;
+            List<String> path = there.paths.get(first);
+            List<Integer> turns = starts(later, path);
+            tried[2][0] += turns.size();
+            tried[2][1] += path.size();
+            for (int n = 0; n < turns.size() && row.good; n++) {
+                int at = turns.get(n);
+                // The same steps up to here have met the same steps of the other caller in an earlier row.
+                if (MET.add(List.of("start", path.subList(0, at + 1), there.paths.get(1 - first))))
+                    row.keep(afresh(application, new Way(++row.run, first).stopping(at + 1, 0, most)));
+            }
+        }
+        if (row.good) MET.add(state);
+        for (Map<String, Object> outcome : row.outcomes.values()) outcome.put("times", BigDecimal.valueOf((int) outcome.get("times")));
+        row.schedules.addAll(0, row.outcomes.values());
+        Map<String, Object> threads = new LinkedHashMap<>(), counts = new LinkedHashMap<>();
+        for (int i = 0; i < 3; i++) counts.put(List.of("stops", "pairs", "starts").get(i), List.of(BigDecimal.valueOf(tried[i][0]), BigDecimal.valueOf(tried[i][1])));
+        threads.put("sampled", true);
+        threads.put("tried", counts);
+        threads.put("schedules", row.schedules);
+        return Collections.singletonMap("$threads", threads);
+    }
+
+    /** Say in the result what this proof leaves out. */
+    private static void note(String text) throws IOException {
+        String file = System.getenv("PROOF_HARNESS_NOTES");
+        if (file != null && MET.add(List.of(text))) Files.writeString(Path.of(file), text + "\n", StandardOpenOption.CREATE, StandardOpenOption.APPEND);
+    }
+}

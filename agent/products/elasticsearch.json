@@ -1,0 +1,30 @@
+{
+  "port": 9200,
+  "whole": "may",
+  "is": ["GET /", {"/body/tagline": "You Know, for Search"}],
+  "drop": [
+    {
+      "list": "GET /_resolve/index/{name}*?expand_wildcards=all",
+      "at": "/data_streams",
+      "label": "/name",
+      "do": "DELETE /_data_stream/{item}"
+    },
+    {
+      "list": "GET /_resolve/index/{name}*?expand_wildcards=all",
+      "at": "/indices",
+      "label": "/name",
+      "do": "DELETE /{item}"
+    },
+    {
+      "list": "GET /_index_template",
+      "at": "/index_templates",
+      "label": "/name",
+      "do": "DELETE /_index_template/{item}"
+    },
+    {"list": "GET /_ingest/pipeline", "none": 404, "do": "DELETE /_ingest/pipeline/{item}"}
+  ],
+  "refresh": "POST /{name}*/_refresh?expand_wildcards=all",
+  "posts": "POST /([^/]+/)?_(search|count|mget|msearch|field_caps|validate/query)",
+  "wrong": {"/errors": "true", "/timed_out": "true", "/_shards/failed": "[1-9].*", "/*/error": ".*"},
+  "several": "^POST \\S*_(bulk\\b.*\\n.+\\n.+\\n.|update_by_query|delete_by_query|reindex)|^PUT \\S*_bulk\\b.*\\n.+\\n.+\\n."
+}

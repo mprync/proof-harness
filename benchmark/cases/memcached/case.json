@@ -1,0 +1,12 @@
+{
+  "covers": "Memcached: the whole of an empty server for each run and every order of two requests",
+  "needs": ["python", "docker:memcached:1.6-alpine"],
+  "inputs": ["agent/databases.py", "agent/together.py", "agent/db_store.py", "agent/db_redis.py", "agent/db_plugin.py", "plugins/memcached", "benchmark/apps/stores"],
+  "runs": [
+    {"name": "correct", "command": ["prove", "proof.json"], "expect": {"status": "pass", "rows": 8}},
+    {"name": "read, change and write", "edit": {"bank.py": ["db.ask(\"cas\", \"balance\", 0, 0, unique, balance", "db.ask(\"set\", \"balance\", 0, 0, balance"], "withdraw.rf": ["100..101", "101..101"]},
+     "command": ["prove", "proof.json"], "expect": {"status": "fail"}, "because": "balance"},
+    {"name": "flags that no reader expects", "edit": {"bank.py": ["\"cas\", \"balance\", 0, 0", "\"cas\", \"balance\", 7, 0"], "withdraw.rf": ["100..101", "101..101"]},
+     "command": ["prove", "proof.json"], "expect": {"status": "fail"}, "because": "flags"}
+  ]
+}

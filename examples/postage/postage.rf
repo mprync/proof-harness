@@ -1,0 +1,5 @@
+flow postage
+in kilos 0.1..30.0
+in express bool
+out band = if(kilos > 20, "heavy", "standard")
+out price = round(if(express, 8.50, 3.20) + kilos * 0.45, 2)

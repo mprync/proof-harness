@@ -1,0 +1,8 @@
+{
+  "reuse": true,
+  "steps": [
+    {"http": "POST /job", "take": ["/done"]},
+    {"clock": {"plus": "$0"}},
+    {"http": "GET /job", "take": ["/done"]}
+  ]
+}

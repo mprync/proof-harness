@@ -1,0 +1,4 @@
+flow fee
+in amount 0..6
+in member bool
+out fee = if(member && amount >= 3, 0, amount + 1)

@@ -1,0 +1,10 @@
+{
+  "covers": "InfluxDB: a private database for each run and every order of two requests",
+  "needs": ["python", "docker:influxdb:3-core"],
+  "inputs": ["agent/databases.py", "agent/together.py", "agent/db_http.py", "agent/products/influxdb.json", "benchmark/apps/stores"],
+  "runs": [
+    {"name": "correct", "command": ["prove", "proof.json"], "expect": {"status": "pass", "rows": 4}},
+    {"name": "read, change and write", "edit": {"bank.py": ["    db.run(\"POST /api/v3/write_lp?precision=second\", f\"meter,change={uuid4()} amount={amount}i 200\")", "    total = db.read(\"SELECT amount FROM meter\").value[0][\"amount\"]\n    db.run(\"POST /api/v3/write_lp?precision=second\", f\"meter amount={total + amount}i 100\")"], "withdraw.rf": ["1..2", "1..1"]},
+     "command": ["prove", "proof.json"], "expect": {"status": "fail"}, "because": "total"}
+  ]
+}

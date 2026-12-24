@@ -1,0 +1,9 @@
+{
+  "name": "flatfile",
+  "version": "1.0.0",
+  "contract": 1,
+  "run": ["python3", "store.py"],
+  "parts": {
+    "database": {"engines": ["flatfile"], "fields": ["folder"]}
+  }
+}

@@ -1,0 +1,5 @@
+# A receipt in the private folder of the case. Nothing to pay is refused.
+flow receipt
+in cents 0..200
+out refused = if(cents == 0, 1, 0)
+out receipt = cents

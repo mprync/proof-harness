@@ -1,0 +1,12 @@
+{
+  "clock": ["$0", "T23:10:00Z"],
+  "services": {"mail": {"env": "MAIL_URL", "replies": [{"on": "POST /send"}]}},
+  "steps": [
+    {"http": "POST /reminder", "take": ["/day", "/sent"]},
+    {"clock": {"plus": "$1"}},
+    {"http": "GET /reminder", "take": ["/sent"]},
+    {"clock": {"plus": 2}},
+    {"http": "GET /reminder", "take": ["/sent"]},
+    {"service": "mail", "take": ["count"]}
+  ]
+}

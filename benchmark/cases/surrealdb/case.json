@@ -1,0 +1,20 @@
+{
+  "covers": "Any database through its own client program: SurrealDB, whose client runs inside the server's container",
+  "needs": ["python", "docker:surrealdb/surrealdb:v2"],
+  "memory": 200,
+  "server": {
+    "port": 8000, "address": "{container}", "args": ["start", "memory"],
+    "env": {"SURREAL_USER": "root", "SURREAL_PASS": "{password}", "SURREAL_NAMESPACE": "bank"},
+    "ready": ["/surreal", "isready"]
+  },
+  "inputs": ["agent/databases.py", "agent/db_command.py"],
+  "runs": [
+    {"name": "correct", "command": ["prove", "proof.json"], "expect": {"status": "pass", "rows": 6}},
+    {"name": "more than there is", "edit": {"withdraw.py": [" WHERE balance >= {amount}", ""]},
+     "command": ["prove", "proof.json"], "expect": {"status": "fail"}, "because": "balance"},
+    {"name": "every withdrawal leaves a trace", "edit": {"withdraw.py": ["array::is_empty($taken)", "true"]},
+     "command": ["prove", "proof.json"], "expect": {"status": "fail"}, "because": "refused"},
+    {"name": "a client that hides its errors", "edit": {"withdraw.json": ["\"run\": [\"sh\", \"import.sh\", \"{name}\"]", "\"run\": [\"sh\", \"-c\", \"sh import.sh {name} 2>&1 || true\"]"]},
+     "command": ["prove", "proof.json"], "expect": {"status": "error"}, "because": "reports success for a statement that is wrong"}
+  ]
+}

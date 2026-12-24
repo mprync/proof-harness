@@ -1,0 +1,13 @@
+{
+  "name": "http",
+  "version": "1.0.0",
+  "contract": 1,
+  "run": ["python3", "web.py"],
+  "parts": {
+    "service": {
+      "kinds": ["http"],
+      "status": {"usual": 200, "least": 200, "most": 599, "unexpected": 501},
+      "can": ["headers", "text", "drop"]
+    }
+  }
+}

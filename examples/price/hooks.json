@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "global": [],
+  "shared": {
+    "count": 64, "seed": 42, "dependencies": [], "watch": [], "checkpoint": true
+  },
+  "flows": [
+    { "id": "price.net", "contract": "price.rf", "hook": "native/Shop.csproj:Total" },
+    { "id": "price.go", "contract": "price.rf", "hook": "native/shop.go:pricing:total" },
+    { "id": "price.java", "contract": "price.rf", "hook": "native/Shop.java:pricing:total" },
+    { "id": "price.rust", "contract": "price.rf", "hook": "main.rs:total" }
+  ]
+}

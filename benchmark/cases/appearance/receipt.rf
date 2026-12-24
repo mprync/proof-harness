@@ -1,0 +1,5 @@
+# The receipt looks as a person approved it, in both browsers and on a phone.
+flow receipt
+in browser "chrome" "firefox"
+in size [360,640] [1280,720]
+out same = true

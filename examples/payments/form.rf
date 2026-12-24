@@ -1,0 +1,19 @@
+# Two people edit one payment in two pages. The late one is told, sees the saved amount and overwrites nothing.
+flow edit
+in browser "chrome" "firefox"
+in start 0..0
+in first 1..2
+in late 1..2
+out opened_a = text(start)
+out opened_b = text(start)
+out told_a = "Saved"
+out shown_a = text(first)
+out saved = first
+out saved_version = 2
+out told_b = "Conflict"
+out shown_b = text(first)
+out final_amount = first
+out final_version = 2
+out other_amount = 97
+out other_version = 7
+out payments = 2

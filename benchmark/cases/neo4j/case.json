@@ -1,0 +1,14 @@
+{
+  "covers": "Neo4j: the whole of an empty server for each run and every order of two requests",
+  "needs": ["python", "docker:neo4j:5-community"],
+  "inputs": ["agent/databases.py", "agent/together.py", "agent/db_http.py", "agent/products/neo4j.json", "benchmark/apps/stores"],
+  "runs": [
+    {"name": "correct", "command": ["prove", "proof.json"], "expect": {"status": "pass", "rows": 8}},
+    {"name": "read, change and write", "edit": {"bank.py": ["    return bool(call(db, CHANGE, ", "    balance, = db.read(\"MATCH (a:Account) RETURN a.balance\")\n    return bool(call(db, CHANGE.replace(\"a.balance - $amount\", str(balance - amount)), "], "withdraw.rf": ["100..101", "101..101"]},
+     "command": ["prove", "proof.json"], "expect": {"status": "fail"}, "because": "balance"},
+    {"name": "a cent is lost", "edit": {"bank.py": ["a.balance - $amount", "a.balance - $amount - 1"], "withdraw.rf": ["100..101", "101..101"]},
+     "command": ["prove", "proof.json"], "expect": {"status": "fail"}, "because": "balance"},
+    {"name": "a balance kept as text", "edit": {"bank.py": ["a.balance - $amount", "toString(a.balance - $amount)"], "withdraw.rf": ["100..101", "101..101"]},
+     "command": ["prove", "proof.json"], "expect": {"status": "fail"}, "because": "balance"}
+  ]
+}

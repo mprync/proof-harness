@@ -1,0 +1,14 @@
+{
+  "covers": "Any database through its own client program: DuckDB, whose database is a file in the run's private folder",
+  "needs": ["python", "docker"],
+  "inputs": ["agent/databases.py", "agent/db_command.py"],
+  "runs": [
+    {"name": "correct", "command": ["prove", "proof.json"], "expect": {"status": "pass", "rows": 4}},
+    {"name": "a cancelled sale counts", "edit": {"settle.py": [" WHERE NOT cancelled", ""]},
+     "command": ["prove", "proof.json"], "expect": {"status": "fail"}, "because": "total"},
+    {"name": "the last digit is lost", "edit": {"settle.py": ["sum(amount)", "CAST(sum(amount) AS DECIMAL(12, 1))"]},
+     "command": ["prove", "proof.json"], "expect": {"status": "fail"}, "because": "total"},
+    {"name": "the job runs twice", "edit": {"settle.py": ["input=SETTLE,", "input=SETTLE * 2,"]},
+     "command": ["prove", "proof.json"], "expect": {"status": "fail"}, "because": "days"}
+  ]
+}

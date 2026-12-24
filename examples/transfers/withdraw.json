@@ -1,0 +1,20 @@
+{
+  "reuse": true,
+  "database": {
+    "engine": "postgres",
+    "server": "$ENV:PROOF_HARNESS_PG",
+    "schema": ["schema.sql"],
+    "env": {"ConnectionStrings__Bank": "Host={host};Port={port};Database={name};Username={user};Password={password}"}
+  },
+  "reset": [
+    ["DELETE FROM account"],
+    ["INSERT INTO account VALUES (1, ?)", "$0"]
+  ],
+  "steps": [
+    {"together": [
+      [{"http": "POST /withdraw", "json": {"amount": "$1"}, "take": ["status"]}],
+      [{"http": "POST /withdraw", "json": {"amount": "$2"}, "take": ["status"]}]
+    ]},
+    {"read": "SELECT balance FROM account WHERE id = 1"}
+  ]
+}

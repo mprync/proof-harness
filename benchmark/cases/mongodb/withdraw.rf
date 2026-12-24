@@ -1,0 +1,11 @@
+# Two people withdraw from one account at the same moment. Neither withdrawal may be lost.
+flow withdraw
+in opening 100.00..100.01
+in first 0.01..0.02
+in second 40.00..40.01
+in name "Zoë" "O'Neil\\"
+out first_status = 200
+out second_status = 200
+out balance = opening - first - second
+out owner = name
+out note = null

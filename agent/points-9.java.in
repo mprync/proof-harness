@@ -1,0 +1,79 @@
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Arrays;
+import java.util.regex.Pattern;
+import java.util.stream.Stream;
+import jdk.internal.org.objectweb.asm.ClassReader;
+import jdk.internal.org.objectweb.asm.ClassVisitor;
+import jdk.internal.org.objectweb.asm.ClassWriter;
+import jdk.internal.org.objectweb.asm.Handle;
+import jdk.internal.org.objectweb.asm.Label;
+import jdk.internal.org.objectweb.asm.MethodVisitor;
+import jdk.internal.org.objectweb.asm.Opcodes;
+
+/** For JDK 9 to 23, whose own copy of ASM writes classes. */
+final class Points {
+    private static final Pattern OURS = Pattern.compile("module-info|\\bProofHarness\\b|\\bproof_harness\\b.Threads\\b");
+
+    // The newest version this copy knows, because an older one refuses newer classes.
+    private static final int API = Arrays.stream(Opcodes.class.getFields()).filter(field -> field.getName().matches("ASM\\d+")).mapToInt(field -> {
+        try {
+            return field.getInt(null);
+        } catch (IllegalAccessException impossible) {
+            throw new AssertionError(impossible);
+        }
+    }).max().getAsInt();
+
+    /** Give every step of each application class in a folder a point where its caller can be stopped. */
+    public static void main(String[] args) throws Exception {
+        Path folder = Path.of(args[0]);
+        try (Stream<Path> all = Files.walk(folder)) {
+            for (Path file : (Iterable<Path>) all.filter(p -> p.toString().endsWith(".class"))::iterator)
+                if (!OURS.matcher(folder.relativize(file).toString()).find()) Files.write(file, points(Files.readAllBytes(file)));
+        }
+    }
+
+    static byte[] points(byte[] original) {
+        ClassReader reader = new ClassReader(original);
+        ClassWriter writer = new ClassWriter(ClassWriter.COMPUTE_MAXS);
+        reader.accept(new ClassVisitor(API, writer) {
+            private String file = "?";
+            private int count;
+            @Override public void visitSource(String source, String debug) {
+                if (source != null) file = source;
+                super.visitSource(source, debug);
+            }
+            @Override public MethodVisitor visitMethod(int access, String name, String type, String signature, String[] errors) {
+                return new MethodVisitor(API, super.visitMethod(access, name, type, signature, errors)) {
+                    private int line;
+                    private void point() {
+                        super.visitLdcInsn((line == 0 ? file : file + ":" + line) + "#" + count++);
+                        super.visitMethodInsn(Opcodes.INVOKESTATIC, "proof_harness/Threads", "point", "(Ljava/lang/String;)V", false);
+                    }
+                    @Override public void visitLineNumber(int number, Label start) {
+                        line = number;
+                        super.visitLineNumber(number, start);
+                    }
+                    @Override public void visitFieldInsn(int code, String owner, String field, String kind) {
+                        point();
+                        super.visitFieldInsn(code, owner, field, kind);
+                    }
+                    @Override public void visitMethodInsn(int code, String owner, String method, String kind, boolean inside) {
+                        point();
+                        super.visitMethodInsn(code, owner, method, kind, inside);
+                    }
+                    @Override public void visitInvokeDynamicInsn(String method, String kind, Handle maker, Object... values) {
+                        point();
+                        super.visitInvokeDynamicInsn(method, kind, maker, values);
+                    }
+                    @Override public void visitInsn(int code) {
+                        if (code >= Opcodes.IALOAD && code <= Opcodes.SALOAD || code >= Opcodes.IASTORE && code <= Opcodes.SASTORE
+                                || code == Opcodes.MONITORENTER || code == Opcodes.MONITOREXIT) point();
+                        super.visitInsn(code);
+                    }
+                };
+            }
+        }, 0);
+        return writer.toByteArray();
+    }
+}

@@ -1,0 +1,43 @@
+{
+  "port": 8000,
+  "whole": "may",
+  "is": [
+    [
+      "POST /",
+      {},
+      {"X-Amz-Target": "DynamoDB_20120810.ListTables", "Content-Type": "application/x-amz-json-1.0"}
+    ],
+    {"/body/TableNames": ".*"}
+  ],
+  "headers": {
+    "Authorization": "AWS4-HMAC-SHA256 Credential=proofharness/20260101/local/dynamodb/aws4_request, SignedHeaders=host, Signature=0"
+  },
+  "drop": [
+    {
+      "list": ["ListTables", {"ExclusiveStartTableName": "proof-harness"}],
+      "at": "/TableNames",
+      "do": ["DeleteTable", {"TableName": "{item}"}]
+    },
+    {
+      "list": ["ListTables", {"ExclusiveStartTableName": "{name}"}],
+      "at": "/TableNames",
+      "do": ["DeleteTable", {"TableName": "{item}"}]
+    }
+  ],
+  "statement": [
+    "POST /",
+    "{values}",
+    {"X-Amz-Target": "DynamoDB_20120810.{statement}", "Content-Type": "application/x-amz-json-1.0"}
+  ],
+  "read": [
+    "POST /",
+    "{values}",
+    {"X-Amz-Target": "DynamoDB_20120810.{statement}", "Content-Type": "application/x-amz-json-1.0"}
+  ],
+  "reads": "GetItem|BatchGetItem|TransactGetItems|Query|Scan|DescribeTable|ListTables",
+  "wrong": {"/UnprocessedItems": "\\{.+\\}", "/UnprocessedKeys": "\\{.+\\}"},
+  "numbers": "N",
+  "kind": "x-amz-target",
+  "several": "Batch(Write|Get|Execute)",
+  "again": "ConditionalCheckFailed|TransactionConflict|ThrottlingException"
+}

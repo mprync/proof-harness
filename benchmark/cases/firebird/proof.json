@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "global": [],
+  "flows": [{
+    "id": "BANK-PAY", "contract": "pay.rf", "scenario": "pay.json", "worker": ["python3", "pay.py"],
+    "dependencies": ["isql.sh"], "watch": [], "count": 8, "seed": 42
+  }]
+}

@@ -1,0 +1,20 @@
+{
+  "covers": "Any database through its own client program: Firebird, with commands that create and drop a private database",
+  "needs": ["python", "docker:firebirdsql/firebird:5"],
+  "memory": 300,
+  "server": {
+    "port": 3050, "address": "{container}",
+    "env": {"FIREBIRD_ROOT_PASSWORD": "{password}", "ISC_USER": "SYSDBA", "ISC_PASSWORD": "{password}"},
+    "ready": ["fbsvcmgr", "localhost:service_mgr", "info_server_version"]
+  },
+  "inputs": ["agent/databases.py", "agent/db_command.py"],
+  "runs": [
+    {"name": "correct", "command": ["prove", "proof.json"], "expect": {"status": "pass", "rows": 6}},
+    {"name": "the whole balance cannot be paid", "edit": {"pay.py": ["1 AND balance >= {amount};\nCOMMIT", "1 AND balance > {amount};\nCOMMIT"]},
+     "command": ["prove", "proof.json"], "expect": {"status": "fail"}, "because": "balance"},
+    {"name": "a refused payment leaves an entry", "edit": {"pay.py": ["1 AND balance >= {amount};\nUPDATE", "1;\nUPDATE"]},
+     "command": ["prove", "proof.json"], "expect": {"status": "fail"}, "because": "entries"},
+    {"name": "nothing is committed", "edit": {"pay.py": ["COMMIT;", "ROLLBACK;"]},
+     "command": ["prove", "proof.json"], "expect": {"status": "fail"}, "because": "balance"}
+  ]
+}

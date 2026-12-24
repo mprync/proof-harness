@@ -1,0 +1,12 @@
+{
+  "clock": ["$2", "T12:00:00Z"],
+  "services": {"rates": {"env": "RATES_URL", "replies": [
+    {"on": "GET /rates/EUR", "json": {"rate": 2}, "drop": "$3"},
+    {"on": "GET /rates/GBP", "json": {"rate": 3}, "drop": "$3"}
+  ]}},
+  "steps": [
+    {"run": ["{app}", "$1", "$0"], "take": [
+      "file:quote.json#/total", "file:quote.json#/day", "file:quote.json#/estimate"]},
+    {"service": "rates", "take": ["count", "/0/path"]}
+  ]
+}

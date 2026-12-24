@@ -1,0 +1,5 @@
+flow pay
+in amount 1..100
+
+out status  = 200
+out charges = 1

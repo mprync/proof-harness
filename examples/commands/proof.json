@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "global": [],
+  "flows": [{
+    "id": "PAIR",
+    "contract": "pair.rf",
+    "worker": ["jq", "--unbuffered", "-c", "map([min,max,add])"],
+    "protocol": "json-batch",
+    "dependencies": [],
+    "watch": [],
+    "count": 256,
+    "seed": 42
+  }]
+}

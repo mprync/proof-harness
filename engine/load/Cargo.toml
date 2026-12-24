@@ -1,0 +1,10 @@
+[package]
+name = "proof-harness-load"
+version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+edition.workspace = true
+
+[lib]
+doctest = false

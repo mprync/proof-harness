@@ -1,0 +1,13 @@
+# The help desk of a shop. Every question is kept and confirmed once. An empty mail is refused.
+flow desk
+in subject "Hello" "URGENT till" "Größe?"
+in body "" "Two lines\n.and a dot" "Ünder 100%"
+in down bool
+let ok = body != ""
+let urgent = starts(subject, "URGENT")
+let letter = {from: "ann@example.org", to: "desk@example.org", subject: subject, text: body}
+out code = if(ok, 250, 554)
+out inbox = if(ok && !urgent, [letter], [])
+out waiting = if(ok && urgent, [letter], [])
+out confirmed = if(ok, ["/ann@example.org"], [])
+out about = if(ok, ["Re: " + subject], [])

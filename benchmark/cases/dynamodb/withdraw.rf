@@ -1,0 +1,8 @@
+# Two people withdraw cents from one account at the same moment. Neither withdrawal may be lost.
+flow withdraw
+in opening 100..101
+in first 1..2
+in second 40..41
+out first_status = 200
+out second_status = 200
+out balance = opening - first - second

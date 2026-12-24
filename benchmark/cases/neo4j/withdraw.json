@@ -1,0 +1,19 @@
+{
+  "reuse": true,
+  "database": {
+    "server": "$ENV:PROOF_HARNESS_SERVER",
+    "engine": "neo4j",
+    "whole": true,
+    "env": {"URL": "{url}", "NAME": "{name}"}
+  },
+  "reset": [
+    ["MERGE (a:Account {id: 1}) SET a.balance = $opening", {"opening": "$0"}]
+  ],
+  "steps": [
+    {"together": [
+      [{"http": "POST /withdraw", "json": {"amount": "$1"}, "take": ["status"]}],
+      [{"http": "POST /withdraw", "json": {"amount": "$2"}, "take": ["status"]}]
+    ]},
+    {"read": "MATCH (a:Account) RETURN a.balance"}
+  ]
+}

@@ -1,0 +1,23 @@
+name: Something a rule cannot check yet
+description: A test you would still have to write by hand, or another improvement
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What do you want to check?
+      description: The best request shows a test that cannot become a rule today.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What should it look like?
+      description: A rule, a scenario step or a command, if you have one in mind.
+  - type: checkboxes
+    id: plugin
+    attributes:
+      label: Could a plugin do this?
+      description: Databases, services, steps and languages can be added without changing Proof Harness. See the plugin guide in docs/plugins.md.
+      options:
+        - label: I looked at the plugin guide.

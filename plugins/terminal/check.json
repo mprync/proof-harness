@@ -1,0 +1,7 @@
+{
+  "step": {"kind": "terminal", "app": ["python3", "check.py"], "settings": {"size": [40, 6]}, "steps": [
+    {"do": {"terminal": "", "wait": "? "}, "take": "/screen/0", "value": "Name?"},
+    {"do": {"terminal": "Ann 70.10\r", "wait": "ends "}, "take": "/screen",
+     "value": ["Hello Ann 70.10", "Angstrom is Ångström, 計 is wide", "Enter ends"]}
+  ]}
+}

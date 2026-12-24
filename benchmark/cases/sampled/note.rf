@@ -1,0 +1,5 @@
+flow note
+in amount any int
+in text any text
+out twice = amount * 2
+out shown = text + "!"

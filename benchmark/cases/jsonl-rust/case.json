@@ -1,0 +1,10 @@
+{
+  "covers": "A program built by its own build step that answers one JSON line for each input",
+  "needs": ["rust"],
+  "folder": "examples/price",
+  "runs": [
+    {"name": "correct", "command": ["prove", "proof.json"], "expect": {"status": "pass", "rows": 1001}},
+    {"name": "one too many", "edit": {"main.rs": ["subtotal + 7", "subtotal + 8"]},
+     "command": ["prove", "proof.json"], "expect": {"status": "fail"}, "because": "total"}
+  ]
+}

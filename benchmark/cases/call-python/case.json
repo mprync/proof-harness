@@ -1,0 +1,15 @@
+{
+  "covers": "Python functions called directly, with whole numbers, money, listed values and errors",
+  "needs": ["python"],
+  "folder": "examples/price",
+  "runs": [
+    {"name": "total", "command": ["prove", "price.rf", "--call", "shop.py:total"], "expect": {"status": "pass", "rows": 1001}},
+    {"name": "fee", "command": ["prove", "fee.rf", "--call", "shop.py:fee"], "expect": {"status": "pass", "rows": 1506}},
+    {"name": "one too many", "edit": {"shop.py": ["subtotal + 7", "subtotal + 8"]},
+     "command": ["prove", "price.rf", "--call", "shop.py:total"], "expect": {"status": "fail"}, "because": "total"},
+    {"name": "a cent too much", "edit": {"shop.py": ["\"0.125\"", "\"0.126\""]},
+     "command": ["prove", "fee.rf", "--call", "shop.py:fee"], "expect": {"status": "fail"}, "because": "fee"},
+    {"name": "another error", "edit": {"shop.py": ["ValueError", "KeyError"]},
+     "command": ["prove", "fee.rf", "--call", "shop.py:fee"], "expect": {"status": "fail"}, "because": "raised KeyError"}
+  ]
+}

@@ -1,0 +1,9 @@
+{
+  "name": "firebird",
+  "version": "1.0.0",
+  "contract": 1,
+  "run": ["python3", "firebird.py"],
+  "parts": {
+    "database": {"engines": ["firebird"], "schemes": ["firebird"], "port": 3050, "login": true}
+  }
+}

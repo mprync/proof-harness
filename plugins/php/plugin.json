@@ -1,0 +1,17 @@
+{
+  "name": "php",
+  "version": "1.0.0",
+  "contract": 1,
+  "parts": {
+    "language": {
+      "files": [".php"],
+      "name": "PHP",
+      "runtime": "php",
+      "flags": ["-n"],
+      "caller": "call.php",
+      "loads": ["kept.php"],
+      "names": "\\\\?[^\\W\\d]\\w*(?:\\\\[^\\W\\d]\\w*)*",
+      "can": ["sequence", "init", "row", "kept"]
+    }
+  }
+}

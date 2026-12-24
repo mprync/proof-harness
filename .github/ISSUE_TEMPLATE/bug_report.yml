@@ -1,0 +1,46 @@
+name: Bug report
+description: A wrong result, an error or a missed fault
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: Remove private data from everything you paste. Report a security problem [privately](https://github.com/mprync/proof-harness/security/advisories/new) instead.
+  - type: dropdown
+    id: kind
+    attributes:
+      label: What went wrong?
+      options:
+        - A correct application does not pass
+        - A faulty application passes
+        - An error or a crash
+        - It is slower than it should be
+        - Something else
+    validations:
+      required: true
+  - type: textarea
+    id: example
+    attributes:
+      label: The smallest example
+      description: The rule, the application and the command. A few lines of each are best.
+    validations:
+      required: true
+  - type: textarea
+    id: reply
+    attributes:
+      label: What `ph` replied, and what you expected
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: System
+      description: Operating system and processor, Python version, and the application's language or database with its version.
+      placeholder: macOS 26 on Apple silicon, Python 3.14, Node 24
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Commit or version of Proof Harness
+    validations:
+      required: true

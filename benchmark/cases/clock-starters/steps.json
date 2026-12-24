@@ -1,0 +1,4 @@
+{
+  "clock": "$0",
+  "steps": [{"run": ["{app}"], "take": ["stdout"]}]
+}

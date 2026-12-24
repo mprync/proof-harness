@@ -1,0 +1,7 @@
+[
+  ["PUT /_design/bank", {
+    "updates": {
+      "set": "function (doc, req) { doc = doc || {_id: req.id}; doc.balance = JSON.parse(req.body).balance; return [doc, 'set']; }"
+    }
+  }]
+]

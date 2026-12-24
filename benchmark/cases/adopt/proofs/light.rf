@@ -1,0 +1,4 @@
+# source: test test_shop.py::Shop::test_light
+flow postage
+in grams 0..9
+out price = grams / 5

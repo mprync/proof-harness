@@ -1,0 +1,15 @@
+# Two people buy the last tickets at the same time.
+flow tickets
+in opening 1..2
+steps 0..1
+threads 2
+state unsold = opening
+state sold = 0
+do buy
+  fails unsold == 0 "SoldOut"
+  set unsold = unsold - 1
+  set sold = sold + 1
+  out number = sold
+do totals
+  out remaining = unsold
+  out sold = sold

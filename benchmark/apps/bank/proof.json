@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "global": [],
+  "flows": [{
+    "id": "BANK-WITHDRAW", "contract": "withdraw.rf", "scenario": "withdraw.json", "worker": ["python3", "bank.py"],
+    "dependencies": [], "watch": [], "count": 16, "seed": 42
+  }]
+}

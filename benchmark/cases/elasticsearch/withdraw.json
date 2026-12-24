@@ -1,0 +1,19 @@
+{
+  "reuse": true,
+  "database": {
+    "server": "$ENV:PROOF_HARNESS_SERVER",
+    "engine": "elasticsearch",
+    "schema": [["PUT /{name}-account", {"settings": {"number_of_replicas": 0}}]],
+    "env": {"URL": "{url}", "NAME": "{name}"}
+  },
+  "reset": [
+    ["PUT /{name}-account/_doc/1", {"balance": "$0"}]
+  ],
+  "steps": [
+    {"together": [
+      [{"http": "POST /withdraw", "json": {"amount": "$1"}, "take": ["status"]}],
+      [{"http": "POST /withdraw", "json": {"amount": "$2"}, "take": ["status"]}]
+    ]},
+    {"read": "GET /{name}-account/_doc/1", "take": ["/_source/balance"]}
+  ]
+}

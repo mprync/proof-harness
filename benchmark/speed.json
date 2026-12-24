@@ -1,0 +1,127 @@
+{
+  "Apple M4 Max": {
+    "figures": {
+      "c: decimals and text": {
+        "loop": 0.878,
+        "time": 6.08,
+        "work": 98.82
+      },
+      "cpp: decimals and text": {
+        "loop": 0.864,
+        "time": 8.55,
+        "work": 148.91
+      },
+      "dotnet: whole numbers and text": {
+        "loop": 0.869,
+        "time": 11.81,
+        "work": 168.77
+      },
+      "go: whole numbers and text": {
+        "loop": 0.869,
+        "time": 17.37,
+        "work": 266.23
+      },
+      "http: requests": {
+        "loop": 0.868,
+        "time": 11.88,
+        "work": 64.2
+      },
+      "java: whole numbers and text": {
+        "loop": 0.873,
+        "time": 8.67,
+        "work": 136.22
+      },
+      "kotlin: decimals and text": {
+        "loop": 0.867,
+        "time": 8.13,
+        "work": 131.32
+      },
+      "late: a server that polls": {
+        "loop": 0.834,
+        "time": 1308.69,
+        "work": 3488.37
+      },
+      "node: decimals and text": {
+        "loop": 0.841,
+        "time": 2.08,
+        "work": 29.28
+      },
+      "node: whole numbers": {
+        "loop": 0.854,
+        "time": 0.78,
+        "work": 7.95
+      },
+      "pairs: Node, 300 rules": {
+        "loop": 0.874,
+        "time": 218.82,
+        "work": 209.72
+      },
+      "pairs: Node, a slow function": {
+        "loop": 0.864,
+        "time": 1358.06,
+        "work": 11.4
+      },
+      "pairs: Python, 300 rules": {
+        "loop": 0.859,
+        "time": 544.36,
+        "work": 208.52
+      },
+      "pairs: Python, a slow function": {
+        "loop": 0.877,
+        "time": 1268.97,
+        "work": 10.11
+      },
+      "php: decimals and text": {
+        "loop": 0.835,
+        "time": 2.79,
+        "work": 37.49
+      },
+      "php: whole numbers": {
+        "loop": 0.807,
+        "time": 6.01,
+        "work": 89.34
+      },
+      "python: decimals and text": {
+        "loop": 0.848,
+        "time": 4.15,
+        "work": 60.65
+      },
+      "python: whole numbers": {
+        "loop": 0.849,
+        "time": 2.2,
+        "work": 36.37
+      },
+      "reuse: unchanged project": {
+        "loop": 0.84,
+        "time": 2.35,
+        "work": 28.02
+      },
+      "ruby: decimals and text": {
+        "loop": 0.865,
+        "time": 2.71,
+        "work": 39.41
+      },
+      "ruby: whole numbers": {
+        "loop": 0.868,
+        "time": 4.67,
+        "work": 80.0
+      },
+      "rust: whole numbers and text": {
+        "loop": 0.874,
+        "time": 15.84,
+        "work": 293.3
+      },
+      "start: one row": {
+        "loop": 0.862,
+        "time": 98.31,
+        "work": 444.23
+      },
+      "swift: decimals and text": {
+        "loop": 0.876,
+        "time": 6.2,
+        "work": 62.65
+      }
+    },
+    "python": "3.14.2"
+  }
+}

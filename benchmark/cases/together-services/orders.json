@@ -1,0 +1,14 @@
+{
+  "reuse": true,
+  "database": {"server": "$ENV:PROOF_HARNESS_SERVER", "schema": ["CREATE TABLE orders (id integer PRIMARY KEY, paid integer NOT NULL)"], "env": "DATABASE_URL"},
+  "reset": [["DELETE FROM orders"], ["INSERT INTO orders VALUES (1, ?)", "$0"]],
+  "services": {"cards": {"env": "CARDS_URL", "replies": [{"on": "POST /charge", "json": {}}]}},
+  "steps": [
+    {"together": [
+      [{"http": "POST /settle", "take": ["status"]}],
+      [{"http": "POST /settle", "take": ["status"]}]
+    ]},
+    {"service": "cards", "take": ["count"]},
+    {"read": "SELECT paid FROM orders"}
+  ]
+}

@@ -1,0 +1,9 @@
+flow tickets
+steps 0..1
+threads 2
+state sold = 0
+do take
+  set sold = sold + 1
+  out ticket = sold
+do count
+  out sold = sold

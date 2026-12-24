@@ -1,0 +1,12 @@
+flow quote
+in amount 0..4
+in currency "EUR" "GBP"
+in day "2028-02-28" "2028-02-29" "2028-03-04" "2028-03-05"
+in down bool
+let rate = if(down, 4, if(currency == "EUR", 2, 3))
+let weekend = day == "2028-03-04" || day == "2028-03-05"
+out total = amount * rate + weekend
+out saved = day
+out estimate bool = down
+out requests = 1
+out path = if(currency == "EUR", "/rates/EUR", "/rates/GBP")

@@ -1,0 +1,5 @@
+{
+  "reuse": true,
+  "steps": [{"http": "POST /open", "id": "opened"}],
+  "actions": {"add": [{"http": "POST /add", "take": [""]}], "shown": [{"http": "GET /", "take": [""]}]}
+}

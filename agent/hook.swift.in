@@ -1,0 +1,541 @@
+// Built in a private directory beside one source file, as part of the same module.
+import Foundation
+
+func proofHarnessStop(_ reason: String) -> Never {
+    FileHandle.standardError.write(Data("Proof Harness: \(reason)\n".utf8))
+    exit(2)
+}
+
+enum ProofHarnessJSON: Equatable, CustomStringConvertible {
+    case null, flag(Bool), number(String), text(String), list([ProofHarnessJSON]), map([ProofHarnessField])
+
+    var description: String {
+        switch self {
+        case .null: return "null"
+        case .flag(let flag): return "\(flag)"
+        case .number(let text): return text
+        case .text(let text): return proofHarnessQuoted(text)
+        case .list(let items): return "[\(items.map(\.description).joined(separator: ","))]"
+        case .map(let fields):
+            return "{\(fields.map { "\(proofHarnessQuoted($0.name)):\($0.value)" }.joined(separator: ","))}"
+        }
+    }
+}
+
+struct ProofHarnessField: Equatable {
+    let name: String, value: ProofHarnessJSON
+}
+
+/// Reads the engine's JSON and keeps each number's own digits, which Foundation would round.
+struct ProofHarnessParser {
+    let bytes: [UInt8]
+    var at = 0
+
+    mutating func eat(_ wanted: Unicode.Scalar) -> Bool {
+        while at < bytes.count, bytes[at] == 32 { at += 1 }
+        guard at < bytes.count, bytes[at] == UInt8(ascii: wanted) else { return false }
+        at += 1
+        return true
+    }
+
+    func wrong() -> Never { proofHarnessStop("expected JSON at byte \(at)") }
+
+    mutating func items(_ end: Unicode.Scalar, _ item: (inout Self) -> Void) {
+        if eat(end) { return }
+        repeat { item(&self) } while eat(",")
+        if !eat(end) { wrong() }
+    }
+
+    mutating func text() -> String {
+        let start = at
+        while at < bytes.count, bytes[at] != UInt8(ascii: "\"") { at += bytes[at] == UInt8(ascii: "\\") ? 2 : 1 }
+        guard at < bytes.count else { wrong() }
+        at += 1
+        let inner = bytes[start..<at - 1]
+        if !inner.contains(UInt8(ascii: "\\")) { return String(decoding: inner, as: UTF8.self) }
+        let whole = Data("[\"".utf8) + inner + Data("\"]".utf8)
+        guard let texts = try? JSONSerialization.jsonObject(with: whole) as? [String] else { wrong() }
+        return texts[0]
+    }
+
+    mutating func value() -> ProofHarnessJSON {
+        if eat("\"") { return .text(text()) }
+        if eat("[") {
+            var list: [ProofHarnessJSON] = []
+            items("]") { list.append($0.value()) }
+            return .list(list)
+        }
+        if eat("{") {
+            var fields: [ProofHarnessField] = []
+            items("}") {
+                if !$0.eat("\"") { $0.wrong() }
+                let name = $0.text()
+                if !$0.eat(":") { $0.wrong() }
+                fields.append(ProofHarnessField(name: name, value: $0.value()))
+            }
+            return .map(fields)
+        }
+        let start = at
+        while at < bytes.count, !", ]}".utf8.contains(bytes[at]) { at += 1 }
+        // The engine ends a number of more than 38 digits with e0.
+        let long = at - start > 2 && bytes[at - 2..<at].elementsEqual("e0".utf8)
+        let word = String(decoding: bytes[start..<(long ? at - 2 : at)], as: UTF8.self)
+        switch word {
+        case "null": return .null
+        case "true", "false": return .flag(word == "true")
+        default: if !proofHarnessIsNumber(word) { wrong() }
+        }
+        return .number(word)
+    }
+}
+
+func proofHarnessList(_ cell: ProofHarnessJSON) -> [ProofHarnessJSON] {
+    guard case .list(let items) = cell else { proofHarnessStop("expected a JSON array, not \(cell)") }
+    return items
+}
+
+func proofHarnessIsNumber(_ text: String) -> Bool {
+    let parts = text.drop { $0 == "-" }.split(separator: ".", omittingEmptySubsequences: false)
+    return text.prefix(2) != "--" && (1...2).contains(parts.count) && (parts[0] == "0" || parts[0].first != "0")
+        && parts.allSatisfy { !$0.isEmpty && $0.utf8.allSatisfy { (48...57).contains($0) } }
+}
+
+/// What a type has read of one JSON value. Anything it leaves unread was not passed.
+final class ProofHarnessReading: SingleValueDecodingContainer {
+    let cell: ProofHarnessJSON, codingPath: [CodingKey]
+    var asked = false, refused = false, names: Set<String> = [], count = 0, parts: [ProofHarnessReading] = []
+
+    init(_ cell: ProofHarnessJSON, _ path: [CodingKey]) { (self.cell, codingPath) = (cell, path) }
+
+    func part(_ cell: ProofHarnessJSON, _ key: CodingKey) -> ProofHarnessReading {
+        parts.append(ProofHarnessReading(cell, codingPath + [key]))
+        return parts.last!
+    }
+
+    func wrong(_ reason: String) -> DecodingError {
+        .dataCorrupted(.init(codingPath: codingPath, debugDescription: reason))
+    }
+
+    func mismatch(_ wanted: String) -> DecodingError {
+        refused = true
+        return wrong("expected \(wanted), not \(cell)")
+    }
+
+    func finish<T>(_ value: T) throws -> T {
+        if !asked && refused { return value }  // The type tried this shape, then read the value another way.
+        if !asked { throw wrong("\(type(of: value as Any)) did not read \(cell)") }
+        if case .map(let fields) = cell, let extra = fields.first(where: { !names.contains($0.name) }) {
+            throw wrong("\(type(of: value as Any)) has no field \(extra.name)")
+        }
+        if case .list(let items) = cell, count < items.count { throw wrong("\(type(of: value as Any)) reads \(count) of \(items.count) items") }
+        for part in parts { _ = try part.finish(value) }
+        return value
+    }
+
+    func decodeNil() -> Bool {
+        asked = asked || cell == .null
+        return cell == .null
+    }
+
+    func decode<T: Decodable>(_ type: T.Type) throws -> T {
+        let value = try proofHarnessRead(type, cell, codingPath)
+        asked = true
+        if case .map(let fields) = cell { names.formUnion(fields.map(\.name)) }
+        if case .list(let items) = cell { count = items.count }
+        return value
+    }
+}
+
+struct ProofHarnessKey: CodingKey {
+    let stringValue: String, intValue: Int?
+    init(stringValue: String) { (self.stringValue, intValue) = (stringValue, nil) }
+    init(intValue: Int) { (stringValue, self.intValue) = ("\(intValue)", intValue) }
+}
+
+struct ProofHarnessDecoder: Decoder {
+    let reading: ProofHarnessReading
+    var userInfo: [CodingUserInfoKey: Any] = [:]
+    var codingPath: [CodingKey] { reading.codingPath }
+
+    init(_ reading: ProofHarnessReading) { self.reading = reading }
+
+    func container<K: CodingKey>(keyedBy: K.Type) throws -> KeyedDecodingContainer<K> {
+        guard case .map(let fields) = reading.cell else { throw reading.mismatch("an object") }
+        reading.asked = true
+        return KeyedDecodingContainer(ProofHarnessFields<K>(
+            reading: reading, fields: Dictionary(fields.map { ($0.name, $0.value) }) { first, _ in first }))
+    }
+
+    func unkeyedContainer() throws -> UnkeyedDecodingContainer {
+        guard case .list(let items) = reading.cell else { throw reading.mismatch("a list") }
+        reading.asked = true
+        return ProofHarnessItems(reading: reading, items: items)
+    }
+
+    func singleValueContainer() -> SingleValueDecodingContainer { reading }
+}
+
+struct ProofHarnessFields<Key: CodingKey>: KeyedDecodingContainerProtocol {
+    let reading: ProofHarnessReading, fields: [String: ProofHarnessJSON]
+    var codingPath: [CodingKey] { reading.codingPath }
+    var allKeys: [Key] { fields.keys.sorted().compactMap { Key(stringValue: $0) } }
+
+    func contains(_ key: Key) -> Bool {
+        reading.names.insert(key.stringValue)
+        return fields[key.stringValue] != nil
+    }
+
+    func value(_ key: CodingKey) throws -> ProofHarnessJSON {
+        reading.names.insert(key.stringValue)
+        guard let value = fields[key.stringValue] else {
+            throw DecodingError.keyNotFound(key, .init(codingPath: codingPath, debugDescription: "no field \(key.stringValue)"))
+        }
+        return value
+    }
+
+    func inner(_ key: CodingKey) throws -> ProofHarnessDecoder { try ProofHarnessDecoder(reading.part(value(key), key)) }
+    func decodeNil(forKey key: Key) throws -> Bool { try value(key) == .null }
+    func decode<T: Decodable>(_ type: T.Type, forKey key: Key) throws -> T { try proofHarnessRead(type, value(key), codingPath + [key]) }
+    func nestedContainer<K: CodingKey>(keyedBy: K.Type, forKey key: Key) throws -> KeyedDecodingContainer<K> {
+        try inner(key).container(keyedBy: keyedBy)
+    }
+    func nestedUnkeyedContainer(forKey key: Key) throws -> UnkeyedDecodingContainer { try inner(key).unkeyedContainer() }
+    func superDecoder() throws -> Decoder { try inner(ProofHarnessKey(stringValue: "super")) }
+    func superDecoder(forKey key: Key) throws -> Decoder { try inner(key) }
+}
+
+struct ProofHarnessItems: UnkeyedDecodingContainer {
+    let reading: ProofHarnessReading, items: [ProofHarnessJSON]
+    var currentIndex = 0
+    var codingPath: [CodingKey] { reading.codingPath }
+    var count: Int? { items.count }
+    var isAtEnd: Bool { currentIndex == items.count }
+
+    init(reading: ProofHarnessReading, items: [ProofHarnessJSON]) { (self.reading, self.items) = (reading, items) }
+
+    func next() throws -> (ProofHarnessJSON, CodingKey) {
+        if isAtEnd { throw reading.wrong("expected more than \(items.count) items") }
+        return (items[currentIndex], ProofHarnessKey(intValue: currentIndex))
+    }
+
+    mutating func step() {
+        currentIndex += 1
+        reading.count = max(reading.count, currentIndex)
+    }
+
+    mutating func decodeNil() throws -> Bool {
+        guard try next().0 == .null else { return false }
+        step()
+        return true
+    }
+
+    mutating func decode<T: Decodable>(_ type: T.Type) throws -> T {
+        let (cell, key) = try next(), value = try proofHarnessRead(type, cell, codingPath + [key])
+        step()
+        return value
+    }
+
+    mutating func superDecoder() throws -> Decoder {
+        let (cell, key) = try next()
+        step()
+        return ProofHarnessDecoder(reading.part(cell, key))
+    }
+
+    mutating func nestedContainer<K: CodingKey>(keyedBy: K.Type) throws -> KeyedDecodingContainer<K> {
+        try superDecoder().container(keyedBy: keyedBy)
+    }
+
+    mutating func nestedUnkeyedContainer() throws -> UnkeyedDecodingContainer { try superDecoder().unkeyedContainer() }
+}
+
+protocol ProofHarnessReal: BinaryFloatingPoint, LosslessStringConvertible {}
+extension Double: ProofHarnessReal {}
+extension Float: ProofHarnessReal {}
+
+/// Every digit of a whole number, or the fewest decimals that read back as the same value of its own type.
+func proofHarnessDigits(_ number: any BinaryFloatingPoint) -> String? {
+    guard number.isFinite else { return nil }
+    let wide = Double(number)
+    if wide == wide.rounded() { return wide == 0 ? "0" : String(format: "%.0f", wide) }
+    let parts = "\(number)".split(separator: "e")
+    guard parts.count == 2, let power = Int(parts[1]), power < 0 else { return "\(number)" }
+    return (wide < 0 ? "-0." : "0.") + String(repeating: "0", count: -power - 1) + parts[0].filter(\.isNumber)
+}
+
+/// Only a number with a fraction may become the nearest one the type can hold.
+func proofHarnessReal<T: ProofHarnessReal>(_ type: T.Type, _ whole: String, _ text: String, _ fraction: Bool) -> T? {
+    guard let value = T(text), value.isFinite, fraction || proofHarnessDigits(value) == whole else { return nil }
+    return value
+}
+
+func proofHarnessInteger<T: FixedWidthInteger>(_ type: T.Type, _ whole: String) -> T? { T(whole) }
+
+func proofHarnessRaw<T: RawRepresentable>(_ type: T.Type, _ cell: ProofHarnessJSON, _ path: [CodingKey]) throws -> T? {
+    T(rawValue: try proofHarnessRead(T.RawValue.self, cell, path))
+}
+
+func proofHarnessNumber<T>(_ type: T.Type, _ text: String) -> T? {
+    let parts = text.split(separator: "."), fraction = parts.count == 2 && parts[1].contains { $0 != "0" }
+    let whole = parts[0] == "-0" ? "0" : String(parts[0])
+    if let type = type as? any FixedWidthInteger.Type { return fraction ? nil : proofHarnessInteger(type, whole) as? T }
+    if let type = type as? any ProofHarnessReal.Type { return proofHarnessReal(type, whole, text, fraction) as? T }
+    if type == CGFloat.self { return proofHarnessReal(Double.self, whole, text, fraction).map { CGFloat($0) as! T } }
+    // A Decimal holds 38 digits.
+    let digits = (parts[0] + (fraction ? parts[1] : "")).drop { "-0".contains($0) }
+    return digits.count > 38 ? nil : Decimal(string: text, locale: Locale(identifier: "en_US_POSIX")) as? T
+}
+
+/// Reads JSON as the type the application declares, exactly or not at all.
+func proofHarnessRead<T>(_ type: T.Type, _ cell: ProofHarnessJSON, _ path: [CodingKey] = []) throws -> T {
+    let reading = ProofHarnessReading(cell, path)
+    func need(_ value: Any?) throws -> T {
+        guard let value = value as? T else { throw reading.wrong("\(type) cannot hold \(cell) exactly") }
+        return value
+    }
+    if let type = type as? any ProofHarnessOptional.Type { return try type.proofHarness(cell, path) as! T }
+    if type == Bool.self {
+        if case .flag(let flag) = cell { return flag as! T }
+        return try need(nil)
+    }
+    if type is any BinaryInteger.Type || type is any BinaryFloatingPoint.Type || type == Decimal.self {
+        if case .number(let text) = cell { return try need(proofHarnessNumber(type, text)) }
+        return try need(nil)
+    }
+    if type == String.self || type == URL.self || type == Data.self {
+        guard case .text(let text) = cell else { return try need(nil) }
+        if type == String.self { return text as! T }
+        if type == Data.self { return try need(Data(base64Encoded: text)) }
+        return try need(URL(string: text).flatMap { $0.absoluteString == text ? $0 : nil })
+    }
+    if let type = type as? any Decodable.Type {
+        let value = try reading.finish(type.init(from: ProofHarnessDecoder(reading)))
+        let mirror = Mirror(reflecting: value)
+        if mirror.displayStyle == .set, case .list(let items) = cell, items.count != mirror.children.count {
+            throw reading.wrong("two items of \(cell) are equal")
+        }
+        return value as! T
+    }
+    if let type = type as? any LosslessStringConvertible.Type {
+        switch cell {
+        case .number(let text), .text(let text): return try need(type.init(text))
+        default: return try need(nil)
+        }
+    }
+    if let type = type as? any RawRepresentable.Type { return try need(proofHarnessRaw(type, cell, path)) }
+    return try need(nil)
+}
+
+protocol ProofHarnessOptional {
+    static func proofHarness(_ cell: ProofHarnessJSON, _ path: [CodingKey]) throws -> Any
+}
+
+extension Optional: ProofHarnessOptional {
+    static func proofHarness(_ cell: ProofHarnessJSON, _ path: [CodingKey]) throws -> Any {
+        cell == .null ? Self.none as Any : Self.some(try proofHarnessRead(Wrapped.self, cell, path)) as Any
+    }
+}
+
+func proofHarnessArgument<T>(_ cell: ProofHarnessJSON) -> T {
+    // A decimal keeps its exact text in a parameter that is text.
+    if T.self == String.self, case .number(let text) = cell { return text as! T }
+    do {
+        return try proofHarnessRead(T.self, cell)
+    } catch {
+        var reason = "\(error)", place = ""
+        switch error as? DecodingError {
+        case .dataCorrupted(let context), .keyNotFound(_, let context), .typeMismatch(_, let context), .valueNotFound(_, let context):
+            (reason, place) = (context.debugDescription, context.codingPath.map(\.stringValue).joined(separator: "."))
+        default: break
+        }
+        proofHarnessStop("cannot pass \(cell) as \(T.self): \(place.isEmpty ? "" : "\(place): ")\(reason)")
+    }
+}
+
+func proofHarnessQuoted(_ text: String) -> String {
+    var out = "\""
+    for scalar in text.unicodeScalars {
+        if scalar == "\"" || scalar == "\\" { out += "\\" }
+        if scalar.value < 32 { out += String(format: "\\u%04x", scalar.value) } else { out.unicodeScalars.append(scalar) }
+    }
+    return out + "\""
+}
+
+func proofHarnessUnsupported(_ reason: String) -> String { "{\"$unsupported\":\(proofHarnessQuoted(reason))}" }
+
+/// Swift puts U+FFFD where text was broken, so the text that was there is lost.
+func proofHarnessText(_ text: String) -> String {
+    text.unicodeScalars.contains("\u{FFFD}") ? proofHarnessUnsupported("text: not valid Unicode") : proofHarnessQuoted(text)
+}
+
+/// No key may be lost, or pass for a mark that this caller writes.
+func proofHarnessObject(_ fields: [(String, String)]) -> String {
+    var seen: Set<String> = []
+    if let twice = fields.first(where: { !seen.insert($0.0).inserted }) {
+        return proofHarnessUnsupported("object: two keys are written as \(twice.0)")
+    }
+    if fields.count == 1, fields[0].1.hasPrefix("\""), ["\"$decimal\"", "\"$text\"", "\"$unsupported\""].contains(fields[0].0) {
+        return proofHarnessUnsupported("object: the key \(fields[0].0.dropFirst().dropLast())")
+    }
+    return "{\(fields.map { "\($0.0):\($0.1)" }.joined(separator: ","))}"
+}
+
+/// The name of an enum's case as the source has it, whatever the application prints.
+@_silgen_name("swift_EnumCaseName")
+func proofHarnessCase<T>(_ value: T) -> UnsafePointer<CChar>?
+
+func proofHarnessCaseName(_ value: Any) -> String? {
+    func name<T>(_ value: T) -> String? { proofHarnessCase(value).map { String(cString: $0) } }
+    return _openExistential(value, do: name)
+}
+
+/// Foundation's own objects, as they come from JSON or a property list.
+func proofHarnessNative(_ object: AnyObject) -> Any? {
+    switch object {
+    case let number as NSDecimalNumber: return number.decimalValue
+    case let number as NSNumber:
+        switch String(cString: number.objCType) {
+        case "d": return number.doubleValue
+        case "f": return number.floatValue
+        case "Q": return number.uint64Value
+        case "c", "B": if number === NSNumber(value: true) || number === NSNumber(value: false) { return number.boolValue }
+        default: break
+        }
+        return number.int64Value
+    case let text as NSString: return text as String
+    case let items as NSArray: return items as [AnyObject]
+    case let items as NSSet: return items as Set<NSObject>
+    case let fields as NSDictionary: return fields as? [NSObject: AnyObject]
+    case is NSNull: return Optional<Int>.none as Any
+    default: return nil
+    }
+}
+
+func proofHarnessShow(_ value: Any, _ depth: Int = 0) -> String {
+    let kind = type(of: value)
+    let refuse = { (reason: String) in proofHarnessUnsupported("\(kind): \(reason)") }
+    if depth > 64 { return refuse("nested too deeply") }
+    let show = { (value: Any) in proofHarnessShow(value, depth + 1) }
+    if kind == AnyHashable.self { return show((value as! AnyHashable).base) }
+    if kind is AnyClass, let plain = proofHarnessNative(value as AnyObject) { return show(plain) }
+    let mirror = Mirror(reflecting: value)
+    if mirror.displayStyle == .optional {
+        guard let inner = mirror.children.first.map({ show($0.value) }) else { return "null" }
+        return inner == "null" ? refuse("a null inside an optional") : inner
+    }
+    switch value {
+    case let flag as Bool: return flag ? "true" : "false"
+    case let number as any BinaryInteger: return String(describing: number)
+    case let number as Decimal: return number.isNaN ? refuse("\(number)") : number.description
+    case let number as any BinaryFloatingPoint: return proofHarnessDigits(number) ?? refuse("\(number)")
+    case let text as any StringProtocol: return proofHarnessText(String(text))
+    case let text as Character: return proofHarnessText(String(text))
+    case let id as UUID: return proofHarnessQuoted(id.uuidString)
+    case let url as URL: return proofHarnessText(url.absoluteString)
+    case let raw as any RawRepresentable: return show(raw.rawValue)
+    case let text as any LosslessStringConvertible:
+        return proofHarnessIsNumber(text.description) ? text.description : proofHarnessText(text.description)
+    default: break
+    }
+    if value is CustomReflectable, !String(reflecting: kind).hasPrefix("Swift.") { return refuse("not a value") }
+    let items = { mirror.children.map { show($0.value) } }
+    let fields = { (from: Mirror) in from.children.map { (proofHarnessQuoted($0.label ?? ""), show($0.value)) } }
+    switch mirror.displayStyle {
+    case .collection: return "[\(items().joined(separator: ","))]"
+    case .set: return "[\(items().sorted().joined(separator: ","))]"
+    case .dictionary:
+        var entries: [(String, String)] = []
+        for pair in mirror.children {
+            let entry = Mirror(reflecting: pair.value).children.map { $0.value }, key = show(entry[0])
+            // A key is text, a number, a Boolean or the name of an enum's case.
+            if key == "null" || key.hasPrefix("[") || key.hasPrefix("{") { return refuse("a key is not text") }
+            entries.append((key.hasPrefix("\"") ? key : "\"\(key)\"", show(entry[1])))
+        }
+        return proofHarnessObject(entries.sorted { $0.0 < $1.0 })
+    case .tuple:
+        let named = mirror.children.allSatisfy { !($0.label ?? ".").hasPrefix(".") }
+        if mirror.children.isEmpty { return "null" }
+        return named ? proofHarnessObject(fields(mirror)) : "[\(items().joined(separator: ","))]"
+    case .enum:
+        guard let name = proofHarnessCaseName(value) else { return refuse("a case without a name") }
+        return mirror.children.first.map { proofHarnessObject([(proofHarnessQuoted(name), show($0.value))]) } ?? proofHarnessQuoted(name)
+    case .struct, .class:
+        if String(reflecting: kind).hasPrefix("Foundation.") || kind is NSObject.Type { return refuse("not a value") }
+        var all = fields(mirror), parent = mirror.superclassMirror
+        while let next = parent {
+            all += fields(next)
+            parent = next.superclassMirror
+        }
+        return proofHarnessObject(all)
+    default: return refuse("not a value")
+    }
+}
+
+/// An error is named by its enum case or type.
+func proofHarnessRaised(_ error: Error) -> String {
+    let name = proofHarnessCaseName(error) ?? "\(type(of: error))"
+    return "{\"$raised\":\(proofHarnessQuoted(name)),\"message\":\(proofHarnessQuoted("\(error)"))}"
+}
+
+struct ProofHarnessMembers {
+    let count: Int
+    let read: () async throws -> [(String, Any)]
+}
+
+/// Match a step's result by name. A plain value stands for a single observation.
+func proofHarnessReply(_ value: Any, _ members: ProofHarnessMembers?) async throws -> String {
+    let text = proofHarnessShow(value)
+    guard let members, value is Void || (members.count > 1 && !text.hasPrefix("{") && !text.hasPrefix("[")) else {
+        return "{\"$return\":\(text)}"
+    }
+    let seen = try await members.read().map { "\(proofHarnessQuoted($0.0)):\(proofHarnessShow($0.1))" }
+    return "{\(seen.joined(separator: ","))}"
+}
+
+func proofHarnessCells(_ cells: [ProofHarnessJSON], _ count: Int) -> [ProofHarnessJSON] {
+    if cells.count != count { proofHarnessStop("the caller was built for \(count) inputs, not \(cells.count)") }
+    return cells
+}
+
+// PROOF_HARNESS_HELPERS
+
+/// The object under test. A class of its own lets a struct change in place.
+final class ProofHarnessOwner<Value> {
+    var value: Value
+    init(_ value: Value) { self.value = value }
+}
+
+typealias ProofHarnessStep<Value> = (ProofHarnessOwner<Value>, [ProofHarnessJSON], String) async throws -> String
+
+/// One object and every reply to a list of actions.
+func proofHarnessSteps<Value>(_ owner: ProofHarnessOwner<Value>, _ steps: ProofHarnessJSON, _ step: ProofHarnessStep<Value>) async throws -> String {
+    var replies: [String] = []
+    for cells in proofHarnessList(steps).map(proofHarnessList) {
+        replies.append(try await step(owner, Array(cells.dropFirst()), proofHarnessArgument(cells[0])))
+    }
+    return "[\(replies.joined(separator: ","))]"
+}
+
+func proofHarnessSequence<Value>(_ row: [ProofHarnessJSON], _ count: Int, _ make: @escaping ([ProofHarnessJSON]) async throws -> Value,
+                               _ step: @escaping ProofHarnessStep<Value>) async throws -> String {
+    // PROOF_HARNESS_TOGETHER
+    let cells = proofHarnessCells(row, count + 1)
+    return try await proofHarnessSteps(ProofHarnessOwner(try await make(cells)), cells[count], step)
+}
+
+func proofHarnessRow(_ row: [ProofHarnessJSON]) async throws -> String {
+    // PROOF_HARNESS_ROW
+}
+
+let proofHarnessOutput = dup(1)
+if proofHarnessOutput < 0 || dup2(2, 1) < 0 { proofHarnessStop("cannot open standard output") }
+let proofHarnessReplies = FileHandle(fileDescriptor: proofHarnessOutput)
+while let line = readLine() {
+    var replies: [String] = []
+    do {
+        var parser = ProofHarnessParser(bytes: Array(line.utf8))
+        for row in proofHarnessList(parser.value()) { replies.append(try await proofHarnessRow(proofHarnessList(row))) }
+    } catch {
+        proofHarnessStop("the application failed outside an action: \(error)")
+    }
+    try proofHarnessReplies.write(contentsOf: Data("[\(replies.joined(separator: ","))]\n".utf8))
+}

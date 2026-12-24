@@ -1,0 +1,12 @@
+{
+  "covers": "Inputs too large to list are sampled, and the result never calls them proved",
+  "needs": ["python"],
+  "runs": [
+    {"name": "a sample", "command": ["check", "proof.json"], "expect": {"status": "pass", "coverage": "sampled"}},
+    {"name": "no proof", "env": {"PLANTED": "a proof of a sample"}, "command": ["prove", "proof.json"], "expect": {"status": "error"}, "because": "amount"},
+    {"name": "long text is cut", "edit": {"note.py": ["{text}!", "{text[:4000]}!"]},
+     "command": ["check", "proof.json"], "expect": {"status": "fail"}, "because": "shown"},
+    {"name": "a boundary overflows", "edit": {"note.py": ["amount * 2", "amount * 2 if amount < 2**40 else 0"]},
+     "command": ["check", "proof.json"], "expect": {"status": "fail"}, "because": "twice"}
+  ]
+}

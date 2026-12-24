@@ -1,0 +1,10 @@
+# Two people buy tickets at the same moment. No ticket is sold twice.
+flow tickets
+in left 9..10
+in first 1..2
+in second 3..4
+out sold_first = 200
+out sold_second = 200
+out left_after = left - first - second
+out seconds_left = -1
+out flags = 0

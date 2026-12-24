@@ -1,0 +1,6 @@
+{
+  "steps": [
+    {"run": ["{app}", "$0"], "take": ["exit"]},
+    {"file": "receipt.json", "take": ["/cents"]}
+  ]
+}

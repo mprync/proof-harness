@@ -1,0 +1,7 @@
+# A payment lowers what is owed by exactly its amount. The period keeps one form.
+flow pay
+in opening 100.00..100.03
+in amount 0.01..0.04
+out status = 200
+out within = "30 days"
+out owed = opening - amount

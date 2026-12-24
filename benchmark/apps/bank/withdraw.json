@@ -1,0 +1,16 @@
+{
+  "reuse": true,
+  "database": {
+    "server": "$ENV:PROOF_HARNESS_SERVER",
+    "schema": ["CREATE TABLE account (id int PRIMARY KEY, owner varchar(20) NOT NULL, balance decimal(12, 2) NOT NULL)"],
+    "env": "DATABASE_URL"
+  },
+  "reset": [["DELETE FROM account"], ["INSERT INTO account VALUES (1, ?, ?)", "$3", "$0"]],
+  "steps": [
+    {"together": [
+      [{"http": "POST /withdraw", "json": {"amount": "$1"}, "take": ["status"]}],
+      [{"http": "POST /withdraw", "json": {"amount": "$2"}, "take": ["status"]}]
+    ]},
+    {"read": "SELECT balance, owner FROM account"}
+  ]
+}

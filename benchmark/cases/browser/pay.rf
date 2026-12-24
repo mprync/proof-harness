@@ -1,0 +1,7 @@
+# A person pays once and sees the receipt. No other site can use the session.
+flow pay
+in browser "chrome" "firefox"
+in amount 1..2
+out site = "Strict"
+out receipt = "Paid " + text(amount)
+out paid = [amount]

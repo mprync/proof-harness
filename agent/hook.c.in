@@ -1,0 +1,301 @@
+// Built in a private directory around one source file. The application's own main never runs.
+#define main proof_harness_application_main
+#include "PROOF_HARNESS_SOURCE"
+#undef main
+#include <ctype.h>
+#include <errno.h>
+#include <limits.h>
+#include <math.h>
+#include <stdbool.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+// PROOF_HARNESS_THREADS
+#ifndef RF_LOCAL
+#define RF_LOCAL
+#endif
+
+static RF_LOCAL FILE *rf_out;
+static int rf_replies = -1;
+static RF_LOCAL char *rf_at, rf_held;  // Ending a number in place hides the delimiter after it.
+
+static void rf_stop(const char *reason, const char *detail) {
+    fprintf(stderr, "Proof Harness: %s %s\n", reason, detail);
+    exit(2);
+}
+
+// Runs before the application's own start-up code, so nothing it prints can pass for a reply.
+__attribute__((constructor(101))) static void rf_redirect(void) {
+    rf_replies = dup(1);
+    if (rf_replies < 0 || dup2(2, 1) < 0) _exit(2);
+}
+
+static char rf_peek(void) {
+    if (rf_held) return rf_held;
+    while (*rf_at == ' ' || *rf_at == '\n' || *rf_at == '\r') rf_at++;
+    return *rf_at;
+}
+
+static bool rf_eat(char c) {
+    if (rf_peek() != c) return false;
+    rf_held = 0;
+    rf_at++;
+    return true;
+}
+
+static void rf_take(char c) {
+    if (!rf_eat(c)) rf_stop("the inputs do not match the function at", rf_at);
+}
+
+static char *rf_text(void) {
+    char *start = rf_at, *end = rf_at;
+    while (*rf_at != '"') {
+        if (!*rf_at) rf_stop("unfinished text", start);
+        if (*rf_at != '\\') {
+            *end++ = *rf_at++;
+            continue;
+        }
+        char c = rf_at[1];
+        rf_at += 2;
+        const char *plain = strchr("n\nr\rt\tb\bf\f", c);
+        if (c != 'u') {
+            *end++ = plain && isalpha((unsigned char)c) ? plain[1] : c;
+            continue;
+        }
+        unsigned code, low;
+        int size = 0;
+        if (sscanf(rf_at, "%4x%n", &code, &size) != 1 || size != 4) rf_stop("invalid text", start);
+        rf_at += 4;
+        if (code >= 0xd800 && code < 0xe000) {
+            if (sscanf(rf_at, "\\u%4x%n", &low, &size) != 1 || size != 6 || code >= 0xdc00 || low < 0xdc00)
+                rf_stop("invalid text", start);
+            code = 0x10000 + ((code - 0xd800) << 10) + (low - 0xdc00);
+            rf_at += 6;
+        }
+        if (!code) rf_stop("C text cannot hold", "a zero byte");
+        int more = code < 0x80 ? 0 : code < 0x800 ? 1 : code < 0x10000 ? 2 : 3;
+        static const unsigned char lead[] = {0, 0xc0, 0xe0, 0xf0};
+        *end++ = (char)(lead[more] | (code >> (6 * more)));
+        while (more--) *end++ = (char)(0x80 | ((code >> (6 * more)) & 0x3f));
+    }
+    rf_at++;
+    *end = 0;
+    return start;
+}
+
+// Numbers keep their exact text. `quoted` says whether the value was JSON text.
+static char *rf_value(bool *quoted) {
+    *quoted = rf_eat('"');
+    if (*quoted) return rf_text();
+    rf_peek();
+    char *start = rf_at;
+    while (*rf_at && !strchr(",]} \n", *rf_at)) rf_at++;
+    rf_held = *rf_at;
+    *rf_at = 0;
+    if (!*start || *start == '[' || *start == '{') rf_stop("C callers take numbers, booleans and text, not", start);
+    return start;
+}
+
+#define RF_INTEGERS(X) \
+    X(char, char) X(schar, signed char) X(uchar, unsigned char) X(short, short) X(ushort, unsigned short) \
+    X(int, int) X(uint, unsigned) X(long, long) X(ulong, unsigned long) X(llong, long long) X(ullong, unsigned long long)
+
+#define RF_READ_INTEGER(name, type) \
+    static void rf_read_##name(type *to) { \
+        bool quoted; \
+        char *text = rf_value(&quoted), *end; \
+        errno = 0; \
+        long long value = strtoll(text, &end, 10); \
+        *to = (type)value; \
+        if (quoted || errno || *end || end == text || (long long)*to != value || (*to < 1 && *to != 0) != (value < 0)) \
+            rf_stop("cannot pass this value as " #type ":", text); \
+    }
+RF_INTEGERS(RF_READ_INTEGER)
+
+static void rf_read_bool(bool *to) {
+    bool quoted;
+    char *text = rf_value(&quoted);
+    *to = !strcmp(text, "true");
+    if (quoted || (!*to && strcmp(text, "false"))) rf_stop("cannot pass this value as bool:", text);
+}
+
+// Only a number with a fraction may become the nearest one the type can hold.
+static bool rf_exact(const char *text, double value) {
+    char whole[400];
+    const char *point = strchr(text, '.');
+    if (point && point[1 + strspn(point + 1, "0")]) return true;
+    int size = snprintf(whole, sizeof whole, "%.0f", value);
+    return (size_t)size == (point ? (size_t)(point - text) : strlen(text)) && !strncmp(whole, text, (size_t)size);
+}
+
+#define RF_READ_FLOAT(type, parse) \
+    static void rf_read_##type(type *to) { \
+        bool quoted; \
+        char *text = rf_value(&quoted), *end; \
+        *to = parse(text, &end); \
+        if (quoted || *end || end == text || !isfinite(*to) || !rf_exact(text, *to)) \
+            rf_stop("cannot pass this value exactly as " #type ":", text); \
+    }
+RF_READ_FLOAT(float, strtof)
+RF_READ_FLOAT(double, strtod)
+
+static void rf_read_text(char **to) {
+    bool quoted;
+    *to = rf_value(&quoted);
+    if (!quoted && !strcmp(*to, "null")) *to = NULL;
+    else if (!quoted && (!strcmp(*to, "true") || !strcmp(*to, "false"))) rf_stop("cannot pass this value as text:", *to);
+}
+
+static void rf_read_const(const char **to) {
+    rf_read_text((char **)to);
+}
+
+#define RF_READ_CASE(name, type) type *: rf_read_##name,
+#define RF_READ(to) \
+    _Generic(&(to), RF_INTEGERS(RF_READ_CASE) bool *: rf_read_bool, float *: rf_read_float, double *: rf_read_double, \
+             char **: rf_read_text, const char **: rf_read_const)(&(to))
+
+#define RF_SHOW_INTEGER(name, type) \
+    static void rf_show_##name(type value) { \
+        if (value < 1 && value != 0) fprintf(rf_out, "%lld", (long long)value); \
+        else fprintf(rf_out, "%llu", (unsigned long long)value); \
+    }
+RF_INTEGERS(RF_SHOW_INTEGER)
+
+static void rf_show_bool(bool value) {
+    fputs(value ? "true" : "false", rf_out);
+}
+
+// Every digit of a whole number, or the fewest decimals that read back as the same value.
+#define RF_SHOW_FLOAT(type, parse) \
+    static void rf_show_##type(type value) { \
+        char text[1500]; \
+        int places = value != trunc(value); \
+        if (!isfinite(value)) { \
+            fprintf(rf_out, "{\"$unsupported\":\"" #type ": %f\"}", value); \
+            return; \
+        } \
+        do snprintf(text, sizeof text, "%.*f", places, value); while (parse(text, NULL) != value && places++ < 1100); \
+        fputs(text, rf_out); \
+    }
+RF_SHOW_FLOAT(float, strtof)
+RF_SHOW_FLOAT(double, strtod)
+
+static size_t rf_unicode(const unsigned char *c) {
+    size_t more = c[0] < 0x80 ? 0 : c[0] >= 0xc2 && c[0] < 0xe0 ? 1 : (c[0] & 0xf0) == 0xe0 ? 2 : c[0] >= 0xf0 && c[0] < 0xf5 ? 3 : 9;
+    if (more == 9 || (c[0] == 0xe0 && c[1] < 0xa0) || (c[0] == 0xed && c[1] > 0x9f) || (c[0] == 0xf0 && c[1] < 0x90)
+        || (c[0] == 0xf4 && c[1] > 0x8f)) return 0;
+    for (size_t i = 1; i <= more; i++) if ((c[i] & 0xc0) != 0x80) return 0;
+    return more + 1;
+}
+
+static bool rf_number(const char *text) {
+    if (*text == '-') text++;
+    if (!isdigit((unsigned char)*text) || (*text == '0' && isdigit((unsigned char)text[1]))) return false;
+    while (isdigit((unsigned char)*text)) text++;
+    if (*text == '.' && isdigit((unsigned char)text[1])) text++;
+    while (isdigit((unsigned char)*text)) text++;
+    return !*text;
+}
+
+static void rf_show_const(const char *value) {
+    if (!value) {
+        fputs("null", rf_out);
+        return;
+    }
+    for (const unsigned char *c = (const unsigned char *)value; *c; c += rf_unicode(c))
+        if (!rf_unicode(c)) {
+            fputs("{\"$unsupported\":\"text: not UTF-8\"}", rf_out);
+            return;
+        }
+    // Text is C's only exact decimal, so the engine may read it as either.
+    bool number = rf_number(value);
+    fputs(number ? "{\"$text\":\"" : "\"", rf_out);
+    for (; *value; value++) {
+        if (*value == '"' || *value == '\\') fputc('\\', rf_out);
+        if ((unsigned char)*value < ' ') fprintf(rf_out, "\\u%04x", *value);
+        else fputc(*value, rf_out);
+    }
+    fputs(number ? "\"}" : "\"", rf_out);
+}
+
+static void rf_show_text(char *value) {
+    rf_show_const(value);
+}
+
+#define RF_SHOW_CASE(name, type) type: rf_show_##name,
+#define RF_SHOW(value) \
+    _Generic((value), RF_INTEGERS(RF_SHOW_CASE) bool: rf_show_bool, float: rf_show_float, double: rf_show_double, \
+             char *: rf_show_text, const char *: rf_show_const)(value)
+
+// PROOF_HARNESS_HELPERS
+
+#if PROOF_HARNESS_TOGETHER
+static void *rf_made(char *inputs) {
+    rf_owner *object = malloc(sizeof *object);
+    rf_at = inputs;
+    rf_held = 0;
+    rf_make(object);
+    return object;
+}
+
+static char *rf_ran(void *object, char *steps) {
+    FILE *before = rf_out;
+    char *reply;
+    size_t size;
+    rf_out = open_memstream(&reply, &size);
+    rf_at = steps;
+    rf_held = 0;
+    rf_steps(object);
+    fclose(rf_out);
+    rf_out = before;
+    return reply;
+}
+
+static void rf_dropped(void *object) {
+    rf_close(object);
+    free(object);
+}
+
+static bool rf_together(void) {
+    rf_peek();
+    if (!rf_two(rf_at)) return false;
+    rf_maker.make = rf_made, rf_maker.run = rf_ran, rf_maker.drop = rf_dropped;
+    const char *end = rf_at;
+    char *row = rf_cell(&end), *behind = rf_at + strlen(row), *reply = rf_threads(row);
+    fputs(reply, rf_out);
+    rf_at = behind;
+    rf_held = 0;
+    free(row);
+    free(reply);
+    return true;
+}
+#endif
+
+static void rf_row(void) {
+    // PROOF_HARNESS_ROW
+}
+
+int main(void) {
+    if (!(rf_out = fdopen(rf_replies, "w"))) rf_stop("cannot open", "standard output");
+    char *line = NULL;
+    size_t size = 0;
+    while (getline(&line, &size, stdin) > 0) {
+        rf_at = line;
+        rf_held = 0;
+        rf_take('[');
+        fputc('[', rf_out);
+        for (bool first = true; !rf_eat(']'); first = false) {
+            if (!first) {
+                rf_take(',');
+                fputc(',', rf_out);
+            }
+            rf_row();
+        }
+        fputs("]\n", rf_out);
+        if (fflush(rf_out)) rf_stop("cannot write", "the reply");
+    }
+    free(line);
+    return fclose(rf_out) || ferror(stdin) ? 2 : 0;
+}

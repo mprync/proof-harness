@@ -1,0 +1,16 @@
+{
+  "reuse": true,
+  "services": {"bank": {"env": "BANK_URL", "replies": [
+    {"on": "POST /charge", "json": {"receipt": 1}, "times": 1},
+    {"on": "POST /charge", "json": {"receipt": 2}, "times": 1}
+  ]}},
+  "steps": [
+    {"http": "POST /open", "json": "$0", "id": "opened"},
+    {"together": [
+      [{"http": "POST /buy", "json": "$1", "take": ["status"]}],
+      [{"http": "POST /buy", "json": "$2", "take": ["status"]}]
+    ]},
+    {"service": "bank", "take": ["count"]},
+    {"http": "GET /", "take": ["/left", "/latest"]}
+  ]
+}

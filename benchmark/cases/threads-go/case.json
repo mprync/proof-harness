@@ -1,0 +1,162 @@
+{
+  "covers": "Two callers at once on one Go object: many runs, each watched by the race detector",
+  "needs": [
+    "go"
+  ],
+  "inputs": [
+    "agent/hooks.py",
+    "agent/hook.*.in",
+    "agent/threads.*.in",
+    "agent/points.go.in",
+    "benchmark/cases/threads-python/account.rf"
+  ],
+  "runs": [
+    {
+      "name": "correct",
+      "command": [
+        "prove",
+        "../threads-python/account.rf",
+        "--hook",
+        "account.go:Account"
+      ],
+      "expect": {
+        "status": "pass",
+        "rows": 72,
+        "coverage": "sampled"
+      }
+    },
+    {
+      "name": "lost update",
+      "edit": {
+        "account.go": [
+          "balance := a.balance\n",
+          "balance := a.balance\n\ta.lock.Unlock()\n\ta.lock.Lock()\n"
+        ]
+      },
+      "command": [
+        "prove",
+        "../threads-python/account.rf",
+        "--hook",
+        "account.go:Account"
+      ],
+      "expect": {
+        "status": "fail"
+      },
+      "because": "\"balance\""
+    },
+    {
+      "name": "double spend",
+      "edit": {
+        "account.go": [
+          "\ta.balance -= amount",
+          "\ta.lock.Unlock()\n\ta.lock.Lock()\n\ta.balance -= amount"
+        ]
+      },
+      "command": [
+        "prove",
+        "../threads-python/account.rf",
+        "--hook",
+        "account.go:Account"
+      ],
+      "expect": {
+        "status": "fail"
+      },
+      "because": "withdraw"
+    },
+    {
+      "name": "torn read",
+      "edit": {
+        "account.go": [
+          "balance = a.balance\n\treturn",
+          "balance = a.balance\n\ta.lock.Unlock()\n\ta.lock.Lock()\n\treturn"
+        ]
+      },
+      "command": [
+        "prove",
+        "../threads-python/account.rf",
+        "--hook",
+        "account.go:Account"
+      ],
+      "expect": {
+        "status": "fail"
+      },
+      "because": "totals"
+    },
+    {
+      "name": "unsafe lazy start of what every account uses",
+      "edit": {
+        "account.go": [
+          "\tother.Lock() // Only one counter.\n\tif counter == nil {\n\t\tcounter = new(atomic.Int64)\n\t}\n\tother.Unlock()\n",
+          "\tif counter == nil {\n\t\tcounter = new(atomic.Int64)\n\t}\n"
+        ]
+      },
+      "command": [
+        "prove",
+        "../threads-python/account.rf",
+        "--hook",
+        "account.go:Account"
+      ],
+      "expect": {
+        "status": "fail"
+      },
+      "because": "for the first time in this process"
+    },
+    {
+      "name": "two atomic steps instead of one",
+      "edit": {
+        "account.go": [
+          "return int(counter.Add(1))",
+          "counter.Store(counter.Load() + 1)\n\treturn int(counter.Load())"
+        ]
+      },
+      "command": [
+        "prove",
+        "../threads-python/account.rf",
+        "--hook",
+        "account.go:Account"
+      ],
+      "expect": {
+        "status": "fail"
+      },
+      "because": "ticket"
+    },
+    {
+      "name": "data race",
+      "edit": {
+        "account.go": [
+          "func (a *Account) Deposit() int {\n\ta.lock.Lock()\n\tdefer a.lock.Unlock()\n",
+          "func (a *Account) Deposit() int {\n"
+        ]
+      },
+      "command": [
+        "prove",
+        "../threads-python/account.rf",
+        "--hook",
+        "account.go:Account"
+      ],
+      "expect": {
+        "status": "fail"
+      },
+      "because": "data race: "
+    },
+    {
+      "name": "deadlock",
+      "edit": {
+        "account.go": [
+          "\tif counter == nil {\n",
+          "\ta.lock.Lock()\n\tdefer a.lock.Unlock()\n\tif counter == nil {\n"
+        ]
+      },
+      "command": [
+        "prove",
+        "../threads-python/account.rf",
+        "--hook",
+        "account.go:Account"
+      ],
+      "expect": {
+        "status": "fail"
+      },
+      "because": "deadlock: "
+    }
+  ]
+}

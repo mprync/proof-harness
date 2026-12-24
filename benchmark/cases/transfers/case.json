@@ -1,0 +1,12 @@
+{
+  "covers": "An ordinary ASP.NET Core application with PostgreSQL and two requests at once",
+  "needs": ["dotnet", "docker:postgres:17-alpine"],
+  "folder": "examples/transfers",
+  "server": {"variable": "PROOF_HARNESS_PG"},
+  "inputs": ["agent/databases.py", "agent/db_postgres.py", "agent/together.py"],
+  "runs": [
+    {"name": "correct", "command": ["prove", "proof.json"], "expect": {"status": "pass", "rows": 8}},
+    {"name": "a withdrawal is lost", "edit": {"Program.cs": [" FOR UPDATE\"", "\""]},
+     "command": ["prove", "proof.json"], "expect": {"status": "fail"}, "because": "balance"}
+  ]
+}

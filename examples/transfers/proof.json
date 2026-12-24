@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "global": [],
+  "flows": [{
+    "id": "BANK-WITHDRAW",
+    "contract": "withdraw.rf",
+    "build": ["dotnet", "build", "--nologo", "-v", "quiet", "-o", ".out"],
+    "worker": ["dotnet", ".out/Bank.dll"],
+    "scenario": "withdraw.json",
+    "watch": [".out/Bank.dll"],
+    "dependencies": ["Program.cs", "Bank.csproj"],
+    "count": 8,
+    "seed": 42
+  }]
+}

@@ -1,0 +1,638 @@
+// Built only for a rule with two callers, with the race detector. Nothing here orders the callers once both began.
+package PROOF_HARNESS_PACKAGE
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"io"
+	"math/rand"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"reflect"
+	"regexp"
+	"runtime"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"syscall"
+	"time"
+)
+
+var (
+	_proofHarnessRaces *os.File // What the detector says.
+	_proofHarnessSeen  int      // How many of its reports were read.
+	_proofHarnessBase  = time.Now()
+	_proofHarnessStuck = PROOF_HARNESS_STUCK * time.Millisecond
+)
+
+// How the callers meet in one run. Nothing here may look like an agreement between them to the race detector, so it does
+// not see these functions. Only one caller goes on at a time until the second stop, so one count does for both.
+type _proofHarnessStops struct {
+	number  int
+	first   int    // The caller that starts, unless the run is left alone.
+	at      [2]int // Stop before this statement of the caller that starts, and then before this one of the other, or never when 0.
+	most    int    // How many statements the other caller may go through meanwhile.
+	met     int    // How many it had gone through at the end of the first stop.
+	natural bool
+	late    int64 // Then B starts this long after A.
+	places  [2]string
+	made    int                           // How many stops there were.
+	passed  int                           // Statements since the start or the first stop.
+	ended   int                           // How many callers did.
+	count   [2]int // How many statements of each are in the paths below: the one that starts, and the other.
+}
+
+const _proofHarnessKnown = 65536
+
+var (
+	_proofHarnessWay    = &_proofHarnessStops{}
+	_proofHarnessPaths  [2][_proofHarnessKnown]uintptr
+	_proofHarnessChance = rand.New(rand.NewSource(1)) // For the runs that nothing stops.
+)
+
+//go:norace
+func _proofHarnessStop() {
+	way := _proofHarnessWay
+	made := way.made // The other caller may stop at the same time.
+	way.passed++
+	// Once the first caller stops or ends, the other one goes on.
+	if who := min(made+way.ended, 1); !way.natural && made+way.ended < 2 && way.count[who] < _proofHarnessKnown {
+		runtime.Callers(3, _proofHarnessPaths[who][way.count[who]:][:1])
+		way.count[who]++
+	}
+	if made == 2 || way.ended > 0 || way.passed != way.at[made] {
+		return
+	}
+	way.places[made] = "the edge of a call"
+	if _, file, line, ok := runtime.Caller(2); ok && !strings.Contains(file, "zz_proof_harness") {
+		way.places[made] = fmt.Sprintf("%s:%d", filepath.Base(file), line)
+	}
+	way.passed = 0
+	way.made = made + 1
+	// Let the other caller go on until it ended or waits for something. One that asks the same again and again waits too, and
+	// when both stop, the first goes on.
+	for seen, since, look := -1, time.Now(), 100*time.Microsecond; way.ended == 0 && way.passed <= way.most && (made == 1 || way.made == 1); {
+		if way.passed != seen {
+			seen, since, look = way.passed, time.Now(), 100*time.Microsecond
+		} else if quiet := time.Since(since); quiet > 100*time.Millisecond {
+			break
+		} else if quiet > look {
+			if _proofHarnessWaits() {
+				break
+			}
+			look *= 2
+		}
+	}
+	if made == 0 && way.made == 1 {
+		way.met = min(way.passed, way.most)
+	}
+}
+
+// Whether a caller waits for something, instead of waiting for a processor. The one that asks does not.
+func _proofHarnessWaits() bool {
+	for _, state := range _proofHarnessStates() {
+		if state != "" && state != "running" && state != "runnable" {
+			return true
+		}
+	}
+	return false
+}
+
+// What each caller does, or "" when it ended.
+func _proofHarnessStates() (states [2]string) {
+	for i, stack := range _proofHarnessStacks() {
+		if state := _proofHarnessState.FindStringSubmatch(stack); state != nil {
+			states[i] = state[1]
+		}
+	}
+	return
+}
+
+var _proofHarnessState = regexp.MustCompile(`^goroutine \d+ \[([^],]*)`)
+
+func _proofHarnessStacks() (callers [2]string) {
+	stacks := make([]byte, 1<<20)
+	for _, stack := range strings.Split(string(stacks[:runtime.Stack(stacks, true)]), "\n\n") {
+		for i, name := range []string{"A", "B"} {
+			// The newest goroutines come last, so a later match replaces one of an earlier deadlock.
+			if strings.Contains(stack, "._proofHarness"+name+"(") {
+				callers[i] = stack
+			}
+		}
+	}
+	return
+}
+
+//go:norace
+func (way *_proofHarnessStops) follow() {
+	for way.made+way.ended == 0 {
+		runtime.Gosched()
+	}
+}
+
+//go:norace
+func (way *_proofHarnessStops) end() { way.ended++ }
+
+func init() {
+	// The detector reads its options as the program starts, and by default it says each race only once.
+	folder, started := strings.CutPrefix("GORACE="+os.Getenv("GORACE"), strings.TrimSuffix(_proofHarnessOptions("/"), "/race"))
+	if !started {
+		folder, err := os.MkdirTemp("", "proof-harness-race-")
+		if err != nil {
+			panic(err)
+		}
+		os.Setenv("GORACE", strings.TrimPrefix(_proofHarnessOptions(folder), "GORACE="))
+		program, err := os.Executable()
+		if err == nil {
+			err = syscall.Exec(program, os.Args, os.Environ())
+		}
+		panic(err)
+	}
+	// A race of our own shows that the detector works. It also opens the file, which can then lose its name.
+	for range 2 {
+		seen, done, count := runtime.RaceErrors(), make(chan bool), 0
+		go func() {
+			count++
+			close(done)
+		}()
+		count++
+		<-done
+		if runtime.RaceErrors() == seen {
+			panic("Proof Harness planted a data race that Go's race detector did not report")
+		}
+	}
+	var err error
+	if _proofHarnessRaces, err = os.Open(fmt.Sprintf("%s.%d", folder, os.Getpid())); err != nil {
+		panic(err)
+	}
+	if err = os.RemoveAll(filepath.Dir(folder)); err != nil {
+		panic(err)
+	}
+	_proofHarnessRace()
+	_proofHarnessTogether = _proofHarnessThreads
+	_proofHarnessPoint = _proofHarnessStop
+}
+
+// The first race since the last look, by the two places that used the same memory.
+func _proofHarnessRace() string {
+	if count := runtime.RaceErrors(); count == _proofHarnessSeen {
+		return ""
+	} else {
+		_proofHarnessSeen = count
+	}
+	text, err := io.ReadAll(_proofHarnessRaces)
+	if err != nil {
+		panic(err)
+	}
+	report, _, _ := strings.Cut(string(text), "\nGoroutine ")
+	var places []string
+	for _, use := range regexp.MustCompile(`(?i)(?:previous )?(atomic )?(read|write) at .*\n((?:  .*\n)+)`).FindAllStringSubmatch(report, 2) {
+		places = append(places, strings.ToLower(use[1]+use[2])+" at "+_proofHarnessPlace(use[3]))
+	}
+	slices.Sort(places)
+	return strings.Join(places, ", ")
+}
+
+// The nearest line in a stack that is not in Go's own library, whose folders have no dot.
+func _proofHarnessPlace(stack string) string {
+	_, own, _, _ := runtime.Caller(0)
+	own, _, _ = strings.Cut(own, "/")
+	for _, line := range regexp.MustCompile(`(\S+\.go):\d+`).FindAllStringSubmatch(stack, -1) {
+		first, _, _ := strings.Cut(line[1], "/")
+		if strings.Contains(line[1], "zz_proof_harness") {
+			return "a value that an action returned"
+		} else if first == own || strings.Contains(first, ".") {
+			return filepath.Base(line[0])
+		}
+	}
+	return "an unknown place"
+}
+
+type _proofHarnessCaller struct {
+	replies []any
+	times   []int64 // When each call began and ended.
+	fence   atomic.Int64
+}
+
+func (caller *_proofHarnessCaller) now() {
+	caller.fence.Add(1) // What came before is visible to the other caller.
+	now := int64(time.Since(_proofHarnessBase))
+	for n := len(caller.times); n > 0 && now <= caller.times[n-1]; {
+		now = int64(time.Since(_proofHarnessBase))
+	}
+	caller.times = append(caller.times, now)
+	caller.fence.Add(1)
+}
+
+func (caller *_proofHarnessCaller) run(steps []_proofHarnessAction, call func(_proofHarnessAction) any, gate func()) {
+	for i, step := range steps {
+		step.end, step.begin = caller.now, func() {
+			if i == 0 {
+				gate()
+			} else {
+				_proofHarnessStop()
+			}
+			caller.now()
+		}
+		caller.replies = append(caller.replies, call(step))
+	}
+	if len(steps) == 0 {
+		gate()
+	}
+	_proofHarnessWay.end()
+}
+
+// Their names tell the callers apart in a stack.
+//
+//go:noinline
+func _proofHarnessA(run func()) { run() }
+
+//go:noinline
+func _proofHarnessB(run func()) { run() }
+
+// What came of one run.
+type _proofHarnessCame struct {
+	Schedule map[string]any `json:"schedule"`
+	Paths    [2][]int64     `json:"paths"` // The statements of the caller that starts, and of the other.
+	Broken   bool           `json:"broken"`
+	took     [2]int64
+}
+
+func (way *_proofHarnessStops) order() string {
+	order := fmt.Sprintf("run %d", way.number)
+	switch {
+	case way.natural && way.late < 0:
+		return order + fmt.Sprintf(": A %d ns after B", -way.late)
+	case way.natural:
+		return order + fmt.Sprintf(": B %d ns after A", way.late)
+	case way.made == 0:
+		return order + fmt.Sprintf(": %c first", "AB"[way.first])
+	}
+	order += fmt.Sprintf(": %c stops at %s", "AB"[way.first], way.places[0])
+	if way.made > 1 {
+		order += ", then one stops at " + way.places[1]
+	}
+	return order
+}
+
+// Run both sequences beside each other once, on a new object.
+func (way *_proofHarnessStops) once(row []json.RawMessage, width int, closes bool, maker _proofHarnessMaker) (came _proofHarnessCame) {
+	steps := [2][]_proofHarnessAction{_proofHarnessSteps(row[width]), _proofHarnessSteps(row[width+1])}
+	after := _proofHarnessSteps(json.RawMessage(PROOF_HARNESS_AFTER))
+	owner, call := maker(row[:width])
+	_proofHarnessWay = way
+	var arrived atomic.Int32
+	var callers [2]_proofHarnessCaller
+	done := make(chan int, 2)
+	for i, begin := range []func(func()){_proofHarnessA, _proofHarnessB} {
+		delay := time.Duration(max(0, []int64{-way.late, way.late}[i]))
+		go begin(func() {
+			callers[i].run(steps[i], call, func() {
+				for arrived.Add(1); arrived.Load() < 2; {
+					runtime.Gosched()
+				}
+				if !way.natural && i != way.first {
+					way.follow()
+				}
+				for both := time.Now(); time.Since(both) < delay; {
+				}
+			})
+			done <- i
+		})
+	}
+	stuck := _proofHarnessWait(done)
+	order := way.order()
+	broken := func(kind, reason string) _proofHarnessCame {
+		return _proofHarnessCame{Schedule: map[string]any{"order": order, kind: reason}, Broken: true}
+	}
+	if stuck != "" {
+		return broken("deadlock", stuck)
+	}
+	for i := range callers {
+		if times := callers[i].times; len(times) > 0 {
+			came.took[i] = times[len(times)-1] - times[0]
+		}
+		// Every process has the code at another address, but in the same order.
+		for _, at := range _proofHarnessPaths[i][:way.count[i]] {
+			came.Paths[i] = append(came.Paths[i], int64(at)-int64(reflect.ValueOf(_proofHarnessThreads).Pointer()))
+		}
+	}
+	last, read := make([]any, len(after)), make(chan int)
+	way.at = [2]int{} // The reads stop nowhere.
+	go func() {
+		for i, step := range after {
+			last[i] = call(step)
+		}
+		close(read)
+	}()
+	select {
+	case <-read:
+	case <-time.After(_proofHarnessStuck):
+		_proofHarnessStuck = time.Second
+		return broken("deadlock", "the reads after both callers do not end")
+	}
+	if closes {
+		_proofHarnessClose(owner)
+	}
+	if race := _proofHarnessRace(); race != "" {
+		return broken("race", race)
+	}
+	came.Schedule = map[string]any{"order": order, "history": _proofHarnessHistory(&callers), "after": last,
+		"replies": []any{append([]any{}, callers[0].replies...), append([]any{}, callers[1].replies...)}}
+	return
+}
+
+// What the application keeps in package variables, it starts once. A new process has everything still to start.
+func (way *_proofHarnessStops) afresh(row []json.RawMessage) (came _proofHarnessCame) {
+	folder, err := os.MkdirTemp("", "proof-harness-race-")
+	if err != nil {
+		panic(err)
+	}
+	program, err := os.Executable()
+	if err != nil {
+		panic(err)
+	}
+	text, err := json.Marshal([]any{row})
+	if err != nil {
+		panic(err)
+	}
+	command := exec.Command(program, os.Args[1:]...)
+	command.Env = append(os.Environ(), _proofHarnessOptions(folder),
+		fmt.Sprintf("PROOF_HARNESS_AFRESH=%d %d %d %d %d", way.number, way.first, way.at[0], way.at[1], way.most))
+	command.Stdin, command.Stderr = bytes.NewReader(append(text, '\n')), os.Stderr
+	reply, err := command.Output()
+	var one []_proofHarnessCame
+	if err != nil || _proofHarnessPlain(reply, &one) != nil || len(one) != 1 {
+		panic(fmt.Sprintf("Proof Harness: the application ended the process when it was called for the first time in it (%v)", err))
+	}
+	one[0].Schedule["order"] = one[0].Schedule["order"].(string) + ", for the first time in this process"
+	return one[0]
+}
+
+func _proofHarnessOptions(folder string) string {
+	return "GORACE=suppress_equal_stacks=0 suppress_equal_addresses=0 exitcode=0 atexit_sleep_ms=0 log_path=" + filepath.Join(folder, "race")
+}
+
+// Numbers keep every digit.
+func _proofHarnessPlain(text []byte, value any) error {
+	decoder := json.NewDecoder(bytes.NewReader(text))
+	decoder.UseNumber()
+	return decoder.Decode(value)
+}
+
+var _proofHarnessMet = map[string]bool{}
+
+// Whether this comes for the first time.
+func _proofHarnessNew(what ...any) bool {
+	key := fmt.Sprint(what...)
+	defer func() { _proofHarnessMet[key] = true }()
+	return !_proofHarnessMet[key]
+}
+
+// Which statements, or pairs of statements, get a turn: all of the lowest rank first. A rank that has more than there is room
+// for is spread evenly, with chances that every run of the proof repeats.
+func _proofHarnessChoose(ranks []int, room int) (chosen []int) {
+	chance := rand.New(rand.NewSource(1))
+	for rank := range 4 {
+		var same []int
+		for i := range ranks {
+			if ranks[i] == rank {
+				same = append(same, i)
+			}
+		}
+		for n, turns := 0, min(len(same), room-len(chosen)); n < turns; n++ {
+			from, to := n*len(same)/turns, (n+1)*len(same)/turns
+			chosen = append(chosen, same[from+chance.Intn(to-from)])
+		}
+	}
+	return
+}
+
+// How many earlier statements were at the place of each one, up to 3: a loop comes to the same places again and again.
+func _proofHarnessAgain(path []int64) (ranks []int) {
+	seen := map[int64]int{}
+	for _, place := range path {
+		ranks = append(ranks, min(seen[place], 3))
+		seen[place]++
+	}
+	return
+}
+
+// Rank the statements of a first time: those at places that no later time comes to, then everything between the first and the
+// last statement that differs, then the rest. Few of the rest have a turn, because a process takes long to begin.
+func _proofHarnessStarts(later, path []int64) []int {
+	var ranks []int
+	room := PROOF_HARNESS_REST
+	from, to, least := 0, 0, min(len(later), len(path))
+	for from < least && path[from] == later[from] {
+		from++
+	}
+	for to < least-from && path[len(path)-1-to] == later[len(later)-1-to] {
+		to++
+	}
+	seen := map[int64]bool{}
+	for _, place := range later {
+		seen[place] = true
+	}
+	for i, place := range path {
+		switch {
+		case !seen[place]:
+			ranks, room = append(ranks, 0), room+1
+		case i >= from && i < len(path)-to:
+			ranks, room = append(ranks, 1), room+1
+		default:
+			ranks = append(ranks, 2)
+		}
+		seen[place] = true
+	}
+	return _proofHarnessChoose(ranks, min(room, PROOF_HARNESS_STARTS))
+}
+
+// Run both sequences beside each other many times. Which call meets which is partly left to chance, so this is a sample.
+func _proofHarnessThreads(row []json.RawMessage, width int, closes bool, maker _proofHarnessMaker) any {
+	if asked := os.Getenv("PROOF_HARNESS_AFRESH"); asked != "" {
+		way := &_proofHarnessStops{}
+		if _, err := fmt.Sscan(asked, &way.number, &way.first, &way.at[0], &way.at[1], &way.most); err != nil {
+			panic(err)
+		}
+		return way.once(row, width, closes, maker)
+	}
+	schedules, found, run, good := []map[string]any{}, map[string]map[string]any{}, 0, true
+	keep := func(came _proofHarnessCame) string {
+		schedule := came.Schedule
+		if good = !came.Broken; !good {
+			schedules = append(schedules, schedule)
+			return ""
+		}
+		order := schedule["order"]
+		delete(schedule, "order")
+		// A reply of another process comes as plain values, so one of this process does too.
+		text, err := _proofHarnessJSON(schedule)
+		if schedule = nil; err == nil {
+			err = _proofHarnessPlain(text, &schedule)
+		}
+		if err == nil {
+			text, err = _proofHarnessJSON(schedule)
+		}
+		if err != nil {
+			panic(err)
+		}
+		if found[string(text)] == nil {
+			schedule["order"], schedule["times"] = order, 0
+			schedules, found[string(text)] = append(schedules, schedule), schedule
+		}
+		found[string(text)]["times"] = found[string(text)]["times"].(int) + 1
+		return string(text)
+	}
+	// One caller after the other, and what the application did and answered, which shows the state that it was in.
+	alone := func(first int) (_proofHarnessCame, string) {
+		run++
+		came := (&_proofHarnessStops{number: run, first: first}).once(row, width, closes, maker)
+		return came, fmt.Sprint(keep(came), came.Paths)
+	}
+	// Run once with stops. One run in four is left alone: B may start at any moment of A, and A at any of B.
+	var took [2]int64
+	try := func(way *_proofHarnessStops) *_proofHarnessStops {
+		if run%4 == 0 {
+			run++
+			came := (&_proofHarnessStops{number: run, natural: true, late: _proofHarnessChance.Int63n(took[0]+took[1]+1) - took[1]}).once(row, width, closes, maker)
+			for i := range took {
+				took[i] = min(came.took[i], 2*took[i]+1000) // One interruption does not count for much.
+			}
+			if keep(came); !good {
+				return way
+			}
+		}
+		run++
+		way.number = run
+		keep(way.once(row, width, closes, maker))
+		return way
+	}
+	// How many stops, pairs of stops and stops in a new process, of how many.
+	tried := map[string]*[2]int{"stops": {}, "pairs": {}, "starts": {}}
+	// One caller after the other. A row that comes back and does the same again has been here before.
+	name, most, paths, states := fmt.Sprintf("%s", row), 0, [2][]int64{}, []any{"state"}
+	for first := 0; first < 2 && good; first++ {
+		came, state := alone(first)
+		paths[first], states = came.Paths[0], append(states, name, state)
+		most = max(most, len(came.Paths[0]), len(came.Paths[1]))
+	}
+	explore := good && _proofHarnessNew(states...)
+	// One caller that goes through many more statements than it ever needs waits in a loop.
+	most = min(10*most+1000, 10_000)
+	// Each caller stops before each of its statements until the other ended or waits. Then come pairs: the other caller stops as
+	// well, before one of the statements that it went through meanwhile, until the first ended or waits.
+	var pairs [][3]int
+	var ranks []int
+	for first := 0; first < 2 && explore && good; first++ {
+		room := PROOF_HARNESS_STEPS - tried["stops"][0]
+		if first == 0 {
+			room -= min(len(paths[1]), PROOF_HARNESS_STEPS/2)
+		}
+		again := _proofHarnessAgain(paths[first])
+		tried["stops"][1] += len(again)
+		for _, at := range _proofHarnessChoose(again, room) {
+			way := try(&_proofHarnessStops{first: first, at: [2]int{at + 1, 0}, most: most})
+			tried["stops"][0]++
+			if !good {
+				break
+			}
+			there := make([]int64, min(way.met, way.count[1]))
+			for i := range there {
+				there[i] = int64(_proofHarnessPaths[1][i])
+			}
+			for i, rank := range _proofHarnessAgain(there) {
+				pairs, ranks = append(pairs, [3]int{first, at + 1, i + 1}), append(ranks, max(rank, again[at]))
+			}
+		}
+	}
+	if explore && good {
+		tried["pairs"][1] = len(pairs)
+		for _, turn := range _proofHarnessChoose(ranks, PROOF_HARNESS_PAIRS) {
+			if good {
+				try(&_proofHarnessStops{first: pairs[turn][0], at: [2]int{pairs[turn][1], pairs[turn][2]}, most: most})
+				tried["pairs"][0]++
+			}
+		}
+	}
+	// One caller after the other again, here and in a new process. When the application does the same in both, it has nothing
+	// left to start, and the runs above say it all. Otherwise the caller that starts it stops there as well, each time in a new
+	// process. That takes long to begin, so nothing runs in one that goes the way of an earlier one.
+	states = []any{"state"}
+	for first := 0; first < 2 && explore && good; first++ {
+		here, state := alone(first)
+		states = append(states, name, state)
+		if !good || !_proofHarnessNew("way", first, here.Paths) {
+			continue
+		}
+		run++
+		there := (&_proofHarnessStops{number: run, first: first}).afresh(row)
+		if text := keep(there); !good || fmt.Sprint(text, there.Paths) == state {
+			continue
+		}
+		path := there.Paths[0]
+		turns := _proofHarnessStarts(here.Paths[0], path)
+		tried["starts"][0] += len(turns)
+		tried["starts"][1] += len(path)
+		for _, at := range turns {
+			// The same statements up to here have met the same ones of the other caller in an earlier row.
+			if good && _proofHarnessNew("start", path[:at+1], there.Paths[1]) {
+				run++
+				keep((&_proofHarnessStops{number: run, first: first, at: [2]int{at + 1, 0}, most: most}).afresh(row))
+			}
+		}
+	}
+	if good {
+		_proofHarnessNew(states...)
+	}
+	return map[string]any{"$threads": map[string]any{"sampled": true, "tried": tried, "schedules": schedules}}
+}
+
+// Say where each caller stands that does not end.
+func _proofHarnessWait(done chan int) string {
+	limit := time.NewTimer(_proofHarnessStuck)
+	defer limit.Stop()
+	ended := [2]bool{}
+	for range 2 {
+		select {
+		case i := <-done:
+			ended[i] = true
+			continue
+		case <-limit.C:
+		}
+		_proofHarnessStuck = time.Second // A second one is no surprise.
+		stacks, states := _proofHarnessStacks(), _proofHarnessStates()
+		var says []string
+		for i, name := range []string{"A", "B"} {
+			if ended[i] {
+				says = append(says, name+" ended")
+			} else {
+				says = append(says, fmt.Sprintf("%s is in %s at %s", name, states[i], _proofHarnessPlace(stacks[i])))
+			}
+		}
+		return strings.Join(says, ", ")
+	}
+	return ""
+}
+
+// A capital when a call began and a small letter when it ended. A beginning comes first when the clock cannot tell.
+func _proofHarnessHistory(callers *[2]_proofHarnessCaller) string {
+	type moment struct {
+		at     int64
+		letter byte
+	}
+	var moments []moment
+	for i := range callers {
+		for n, at := range callers[i].times {
+			moments = append(moments, moment{2*at + int64(n%2), "AaBb"[2*i+n%2]})
+		}
+	}
+	slices.SortStableFunc(moments, func(a, b moment) int { return int(a.at - b.at) })
+	history := make([]byte, len(moments))
+	for i, moment := range moments {
+		history[i] = moment.letter
+	}
+	return string(history)
+}

@@ -1,0 +1,7 @@
+{"steps": [
+  {"load": {"http": "POST /payments", "json": {"id": "$n", "quantity": 2}, "rate": 100, "seconds": 1.5,
+            "expect": {"status": 201, "/id": "$n", "/total": 6}},
+   "take": ["p95", "errors", "wrong"]},
+  {"http": "GET /payments", "id": "saved", "take": ["/payments"]},
+  {"load": {"http": "GET /payments", "users": "$0", "seconds": 0.5, "expect": {"/payments": "@saved/payments"}}, "take": ["p50"]}
+]}

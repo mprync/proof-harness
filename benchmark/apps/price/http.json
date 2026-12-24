@@ -1,0 +1,9 @@
+{
+  "listen": "Listening on:",
+  "reuse": true,
+  "late": 0,
+  "quiet": 0,
+  "steps": [
+    { "http": "GET /price/$0", "take": [""] }
+  ]
+}

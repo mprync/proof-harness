@@ -1,0 +1,18 @@
+# Two clients replace a payment using the same original version.
+flow replace
+in start 0..2
+in first 0..2
+in late 0..2
+out opened_a = start
+out version_a = 1
+out opened_b = start
+out version_b = 1
+out accepted = 200
+out saved = first
+out saved_version = 2
+out rejected = 412
+out final_amount = saved
+out final_version = saved_version
+out other_amount = 97
+out other_version = 7
+out payments = 2

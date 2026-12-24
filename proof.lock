@@ -1,0 +1,55 @@
+{
+  "version": 1,
+  "plugins": {
+    "file": {
+      "source": "plugins/file",
+      "sha256": "1448ebfb1a0e25b31335147891cf595b01ecae9cca4a689992e0855b903c52fa",
+      "checked": 1
+    },
+    "firebird": {
+      "source": "plugins/firebird",
+      "sha256": "780bb249d680905270bc163429e93f98cf6efa53bf5060ae5d3fcc5e9630ec5a",
+      "checked": 1
+    },
+    "flatfile": {
+      "source": "plugins/flatfile",
+      "sha256": "2a0be25dcd23f5ba6044b0cda4a73a9355fe9dd74b8eafa918afa7bb80a004fd",
+      "checked": 1
+    },
+    "http": {
+      "source": "plugins/http",
+      "sha256": "1d284a102164da4c12901a27efadc153cc22184a0d4cf00eba729bb097e5503b",
+      "checked": 1
+    },
+    "line": {
+      "source": "plugins/line",
+      "sha256": "d8d6e9b9ca6a1c1de9b5ca64c770206b4344dac4eaeacf942f003f485acdfe62",
+      "checked": 1
+    },
+    "mail": {
+      "source": "plugins/mail",
+      "sha256": "38997df83ec097c4fdd843a551a20fb6635b3e85a03ed8bc58e08b4176f70b77",
+      "checked": 1
+    },
+    "memcached": {
+      "source": "plugins/memcached",
+      "sha256": "b1418513cda093e5d288fc90107f82bbc8d39205de8ad8070203458a6df8173b",
+      "checked": 1
+    },
+    "perl": {
+      "source": "plugins/perl",
+      "sha256": "b7874abd4e19bb29db46a291f665f5a9b269cf1d50e9afff4307b82f52524870",
+      "checked": 1
+    },
+    "php": {
+      "source": "plugins/php",
+      "sha256": "33c9811cc573b022857c441d177ea25a2f06eab8d1efcc20345fa85e78dc2567",
+      "checked": 1
+    },
+    "terminal": {
+      "source": "plugins/terminal",
+      "sha256": "5bdf447df4f0d0d19cc5a5b124d2301b58b7d288347cf55e2a9ab67b4ac6ac29",
+      "checked": 1
+    }
+  }
+}

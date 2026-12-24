@@ -1,0 +1,10 @@
+# A hundred payments a second are saved once each and answered in time, and people can read them together.
+flow pay
+in readers 10..11
+see p95 decimal(3)
+out errors = 0
+out wrong = 0
+out payments = 150
+see p50 decimal(3)
+check paid_in_time = p95 < 250
+check read_in_time = p50 < 250

@@ -1,0 +1,12 @@
+{
+  "covers": "Two callers at once of an HTTP application in Node, whose requests come in at every await",
+  "needs": ["python", "node"],
+  "inputs": ["agent/callers.py", "plugins/http", "agent/inside.py", "agent/adopt/watch", "benchmark/cases/threads-http/counter.rf", "benchmark/cases/threads-http/counter.json"],
+  "runs": [
+    {"name": "nothing between read and write", "command": ["prove", "../threads-http/counter.rf", "--http", "../threads-http/counter.json", "node", "counter.mjs"],
+     "expect": {"status": "pass", "rows": 9, "coverage": "sampled"}},
+    {"name": "a change is lost during an await", "edit": {"counter.mjs": ["  count = before + 1; // Nothing comes between the two.", "  await pause();\n  count = before + 1;"]},
+     "command": ["prove", "../threads-http/counter.rf", "--http", "../threads-http/counter.json", "node", "counter.mjs"],
+     "expect": {"status": "fail"}, "because": "comes"}
+  ]
+}

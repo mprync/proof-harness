@@ -1,0 +1,22 @@
+{
+  "port": 8086,
+  "is": ["GET /ping", {"/headers/x-influxdb-version": "v?2\\..*"}],
+  "headers": {"Authorization": "Token {password}"},
+  "ask": {"org": ["GET /api/v2/orgs", "/orgs/0/id"]},
+  "place": "/?db={name}&bucket={name}",
+  "create": [["POST /api/v2/buckets", {"name": "{name}", "orgID": "{org}", "retentionRules": []}]],
+  "drop": [
+    {
+      "list": "GET /api/v2/buckets?name={name}",
+      "at": "/buckets",
+      "label": "/name",
+      "item": "/id",
+      "do": "DELETE /api/v2/buckets/{item}"
+    }
+  ],
+  "read": "GET /query?epoch=ns&q={statement}",
+  "reads": "(?i)\\s*(SELECT|SHOW)\\b.*",
+  "rows": "/results/0/series/0/values",
+  "wrong": {"/error": ".*", "/results/*/error": ".*"},
+  "literal": {"quote": "\""}
+}

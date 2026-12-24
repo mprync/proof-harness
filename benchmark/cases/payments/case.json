@@ -1,0 +1,15 @@
+{
+  "covers": "An HTTP API with SQLite: replies, headers and what is committed",
+  "needs": ["node"],
+  "folder": "examples/payments",
+  "inputs": ["agent/databases.py"],
+  "runs": [
+    {"name": "correct", "command": ["prove", "proof.json"], "expect": {"status": "pass", "rows": 27}},
+    {"name": "a stale write wins", "edit": {"server.mjs": ["WHERE id=? AND version=?", "WHERE id=? AND version>=?"]},
+     "command": ["prove", "proof.json"], "expect": {"status": "fail"}, "because": "rejected"},
+    {"name": "another payment changes too", "edit": {"server.mjs": ["const { changes } = update.run(amount, id, Number(tag[1]))", "const { changes } = update.run(amount, id, Number(tag[1]))\n    db.exec('UPDATE payments SET amount=0 WHERE id=2')"]},
+     "command": ["prove", "proof.json"], "expect": {"status": "fail"}, "because": "other_amount"},
+    {"name": "the answer is right but nothing is saved", "edit": {"server.mjs": ["const { changes } = update.run(amount, id, Number(tag[1]))", "db.exec('BEGIN')\n    const { changes } = update.run(amount, id, Number(tag[1]))\n    db.exec('ROLLBACK')"]},
+     "command": ["prove", "proof.json"], "expect": {"status": "fail"}, "because": "saved"}
+  ]
+}

@@ -1,0 +1,29 @@
+{
+  "covers": "A stored pass that used a database server: reused while nothing changed, run again after a change of the schema, a file that the manifest does not name, a setting of the server, what a new database inherits or a connection to anywhere else, and saying each time that the server's clock had a part in it",
+  "needs": ["python", "docker:postgres:18-alpine"],
+  "inputs": ["agent/databases.py", "agent/db_asked.py", "agent/db_postgres.py", "agent/together.py"],
+  "runs": [
+    {"name": "correct", "command": ["prove", "proof.json"], "expect": {"status": "pass", "checkpoint": {"executed_rows": 16}}},
+    {"name": "nothing changed", "command": ["prove", "proof.json"], "expect": {"status": "pass", "checkpoint": {"executed_rows": 0}}},
+    {"name": "the schema loses the cents", "edit": {"schema.sql": ["numeric(12, 2)", "numeric(12, 0)"]},
+     "command": ["prove", "proof.json"], "expect": {"status": "fail"}, "because": "owed"},
+    {"name": "a file that the manifest does not name charges a fee", "edit": {"fees.py": ["FEE = 0", "FEE = 1"]},
+     "command": ["prove", "proof.json"], "expect": {"status": "fail"}, "because": "owed"},
+    {"name": "the server's clock decides about a fee, which the result says", "edit": {"bill.py": ["Decimal(amount) + FEE", "Decimal(amount) + db.query(\"SELECT CASE WHEN now() < '2100-01-01' THEN 0 ELSE 1 END\")[0][0]"]},
+     "command": ["prove", "proof.json"], "expect": {"status": "pass", "checkpoint": {"executed_rows": 16}, "notes": {"BILL-PAY": ["the application asked for the time of day. A stored pass does not notice a date that changes an answer: set \"clock\" to prove that", "the server was asked for its clock (now). A stored pass does not notice a change there: use --fresh, or no checkpoint, if it can change an answer"]}}},
+    {"name": "the stored pass says it again", "edit": {"bill.py": ["Decimal(amount) + FEE", "Decimal(amount) + db.query(\"SELECT CASE WHEN now() < '2100-01-01' THEN 0 ELSE 1 END\")[0][0]"]},
+     "command": ["prove", "proof.json"], "expect": {"status": "pass", "checkpoint": {"executed_rows": 0}, "notes": {"BILL-PAY": ["the application asked for the time of day. A stored pass does not notice a date that changes an answer: set \"clock\" to prove that", "the server was asked for its clock (now). A stored pass does not notice a change there: use --fresh, or no checkpoint, if it can change an answer"]}}},
+    {"name": "another connection", "edit": {"bill.py": ["\n\n\nclass", "\n__import__(\"socket\").socket().connect_ex((\"127.0.0.1\", 9))\n\n\nclass"]},
+     "command": ["prove", "proof.json"], "expect": {"status": "pass", "checkpoint": {"executed_rows": 16, "unstored": {}}}},
+    {"name": "another connection is never reused", "edit": {"bill.py": ["\n\n\nclass", "\n__import__(\"socket\").socket().connect_ex((\"127.0.0.1\", 9))\n\n\nclass"]},
+     "command": ["prove", "proof.json"], "expect": {"status": "pass", "checkpoint": {"executed_rows": 16, "unstored": {}}}},
+    {"name": "as before", "command": ["prove", "proof.json"], "expect": {"status": "pass", "checkpoint": {"executed_rows": 16}}},
+    {"name": "stored again", "command": ["prove", "proof.json"], "expect": {"status": "pass", "checkpoint": {"executed_rows": 0}}},
+    {"name": "another project changes a built-in function for every new database", "edit": {"bill.py": ["\n\n\nclass", "\nother = connect(os.environ[\"DATABASE_URL\"].rsplit(\"/\", 1)[0] + \"/template1\")\nother.execute(\"ALTER FUNCTION pg_catalog.lower(text) CALLED ON NULL INPUT\")\nother.close()\n\n\nclass"]},
+     "command": ["prove", "change.json"], "expect": {"status": "pass"}},
+    {"name": "the stored pass notices the function", "command": ["prove", "proof.json"], "expect": {"status": "pass", "checkpoint": {"executed_rows": 16}}},
+    {"name": "another project changes a setting of the server", "edit": {"bill.py": ["\n\n\nclass", "\ndb.execute(\"ALTER SYSTEM SET intervalstyle = 'iso_8601'\")\ndb.query(\"SELECT pg_reload_conf()\")\n\n\nclass"]},
+     "command": ["prove", "change.json"], "expect": {"status": "fail"}, "because": "within"},
+    {"name": "the stored pass notices the setting", "command": ["prove", "proof.json"], "expect": {"status": "fail"}, "because": "within"}
+  ]
+}

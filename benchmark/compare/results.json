@@ -1,0 +1,94 @@
+{
+  "host": {
+    "processor": "Apple M4 Max",
+    "cores": 16,
+    "system": "macOS-26.5",
+    "python": "3.14.2",
+    "pytest": "9.1.1",
+    "node": "v24.5.0",
+    "programs_per_core": 1.62
+  },
+  "rounds": 11,
+  "inputs": {
+    "fee": 1506,
+    "stock": 31209,
+    "stock-node": 31209,
+    "payments": 27
+  },
+  "times": {
+    "fee": {
+      "ph": {
+        "median_ms": 234.74,
+        "best_ms": 228.75
+      },
+      "pytest": {
+        "median_ms": 608.17,
+        "best_ms": 586.4
+      }
+    },
+    "stock": {
+      "ph": {
+        "median_ms": 178.68,
+        "best_ms": 158.41
+      },
+      "pytest": {
+        "median_ms": 10426.19,
+        "best_ms": 10183.09
+      },
+      "one loop": {
+        "median_ms": 72.99,
+        "best_ms": 69.54
+      }
+    },
+    "stock-node": {
+      "ph": {
+        "median_ms": 230.27,
+        "best_ms": 213.22
+      },
+      "node --test": {
+        "median_ms": 3186.45,
+        "best_ms": 3014.63
+      }
+    },
+    "payments": {
+      "ph": {
+        "median_ms": 3063.98,
+        "best_ms": 2905.0
+      },
+      "pytest": {
+        "median_ms": 274.73,
+        "best_ms": 241.67
+      }
+    },
+    "suite": {
+      "ph": {
+        "median_ms": 3339.31,
+        "best_ms": 3220.55
+      },
+      "pytest and node --test": {
+        "median_ms": 14371.6,
+        "best_ms": 14076.84
+      }
+    },
+    "unchanged": {
+      "ph": {
+        "median_ms": 133.59,
+        "best_ms": 131.45
+      },
+      "ph, open session": {
+        "median_ms": 4.3,
+        "best_ms": 3.87
+      }
+    },
+    "one file changed": {
+      "ph": {
+        "median_ms": 291.48,
+        "best_ms": 288.2
+      },
+      "ph, open session": {
+        "median_ms": 162.58,
+        "best_ms": 158.68
+      }
+    }
+  }
+}

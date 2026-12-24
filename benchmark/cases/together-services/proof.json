@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "global": [],
+  "flows": [{
+    "id": "ORDERS-SETTLE", "contract": "orders.rf", "scenario": "orders.json", "worker": ["python3", "orders.py"],
+    "dependencies": ["orders.py"], "watch": [], "count": 2, "seed": 42
+  }]
+}

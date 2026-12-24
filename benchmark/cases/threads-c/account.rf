@@ -1,0 +1,25 @@
+flow account
+in opening 0..1
+steps 0..1
+threads 2
+state balance = opening
+state saved = 0
+state tickets = 0
+do deposit
+  set balance = balance + 1
+  out balance = balance
+do withdraw amount 1..1
+  let short = amount > balance
+  set balance = if(short, balance, balance - amount)
+  out left = if(short, -1, balance)
+do save
+  let short = balance == 0
+  set balance = if(short, balance, balance - 1)
+  set saved = if(short, saved, saved + 1)
+  out saved = if(short, -1, saved)
+do ticket
+  set tickets = tickets + 1
+  out ticket = tickets
+do totals
+  out balance = balance
+  out saved = saved

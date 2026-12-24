@@ -1,0 +1,630 @@
+// Built in a private directory around one source file. The application's own main never runs.
+#include <algorithm>
+#include <charconv>
+#include <cmath>
+#include <concepts>
+#include <cstdio>
+#include <cstdlib>
+#include <cxxabi.h>
+#include <deque>
+#include <exception>
+#include <iostream>
+#include <locale>
+#include <optional>
+#include <ranges>
+#include <set>
+#include <sstream>
+#include <string>
+#include <string_view>
+#include <tuple>
+#include <type_traits>
+#include <typeinfo>
+#include <unistd.h>
+#include <utility>
+#include <vector>
+#define main proof_harness_application_main
+#include "PROOF_HARNESS_SOURCE"
+#undef main
+// PROOF_HARNESS_THREADS
+#ifndef RF_LOCAL
+#define RF_LOCAL
+#endif
+
+namespace proof_harness {
+
+[[noreturn]] void stop(const std::string& reason) {
+    std::fprintf(stderr, "Proof Harness: %s\n", reason.c_str());
+    std::exit(2);
+}
+
+// Runs before the application's own start-up code, so nothing it prints can pass for a reply.
+int replies = -1;
+__attribute__((constructor(101))) void redirect() {
+    replies = dup(1);
+    if (replies < 0 || dup2(2, 1) < 0) _exit(2);
+}
+
+// Texts handed to the application live until its object does. Each caller at once has its own.
+std::deque<std::string> texts[3];
+RF_LOCAL std::deque<std::string>* kept = texts;
+
+std::string type_name(const std::type_info& type) {
+    int failed = 0;
+    char* text = abi::__cxa_demangle(type.name(), nullptr, nullptr, &failed);
+    std::string name = failed ? type.name() : text;
+    std::free(text);
+    // The last part of the name, without its own template arguments or anything its scope mentions.
+    int depth = 0;
+    std::size_t start = 0;
+    for (std::size_t i = 0; i < name.size(); i++) {
+        depth += (name[i] == '<' || name[i] == '(') - (name[i] == '>' || name[i] == ')');
+        if (!depth && name[i] == ':') start = i + 1;
+    }
+    return name.substr(start, name.find('<', start) - start);
+}
+
+bool is_number(std::string_view text) {
+    std::size_t at = text.starts_with('-');
+    auto digits = [&] {
+        std::size_t start = at;
+        while (at < text.size() && text[at] >= '0' && text[at] <= '9') at++;
+        return at > start;
+    };
+    std::size_t whole = at;
+    if (!digits() || (text[whole] == '0' && at > whole + 1)) return false;
+    if (at < text.size() && text[at] == '.') return at++, digits() && at == text.size();
+    return at == text.size();
+}
+
+template <std::floating_point T> T parsed(const std::string& text) {
+    if constexpr (std::same_as<T, float>) return std::strtof(text.c_str(), nullptr);
+    else if constexpr (std::same_as<T, double>) return std::strtod(text.c_str(), nullptr);
+    else return std::strtold(text.c_str(), nullptr);
+}
+
+// Every digit of a whole number, or the fewest decimals that read back as the same value.
+template <std::floating_point T> std::string digits(T value) {
+    for (int places = value != std::trunc(value);; places++) {
+        std::string text(std::snprintf(nullptr, 0, "%.*Lf", places, (long double)value), ' ');
+        std::snprintf(text.data(), text.size() + 1, "%.*Lf", places, (long double)value);
+        if (parsed<T>(text) == value) return text;
+    }
+}
+
+struct Parser {
+    std::string_view text;
+
+    char peek() {
+        while (!text.empty() && (text[0] == ' ' || text[0] == '\n' || text[0] == '\r')) text.remove_prefix(1);
+        return text.empty() ? '\0' : text[0];
+    }
+
+    bool eat(char c) {
+        bool found = peek() == c;
+        if (found) text.remove_prefix(1);
+        return found;
+    }
+
+    void take(char c) {
+        if (!eat(c)) stop("the inputs do not match the function at " + std::string(text.substr(0, 80)));
+    }
+
+    // One complete value, unread.
+    std::string_view skip() {
+        peek();
+        std::string_view start = text;
+        int depth = 0;
+        do {
+            char c = peek();
+            if (!c) stop("unfinished JSON");
+            if (c == '"') {
+                do text.remove_prefix(text[0] == '\\' ? 2 : 1); while (text.size() > 1 && text[0] != '"');
+                text.remove_prefix(1);
+            } else {
+                depth += (c == '[' || c == '{') - (c == ']' || c == '}');
+                text.remove_prefix(1);
+                if (!depth && c != ']' && c != '}')
+                    while (!text.empty() && std::string_view(",]} \n").find(text[0]) == std::string_view::npos) text.remove_prefix(1);
+            }
+        } while (depth);
+        return start.substr(0, start.size() - text.size());
+    }
+
+    unsigned hex() {
+        std::string digits(text.substr(0, 4));
+        char* end;
+        unsigned code = std::strtoul(digits.c_str(), &end, 16);
+        if (digits.size() != 4 || *end) stop("invalid text");
+        text.remove_prefix(4);
+        return code;
+    }
+
+    std::string string() {
+        std::string out;
+        take('"');
+        while (!text.empty() && text[0] != '"') {
+            char c = text[0];
+            text.remove_prefix(1);
+            if (c != '\\') {
+                out += c;
+                continue;
+            }
+            c = text.empty() ? '\0' : text[0];
+            text.remove_prefix(1);
+            std::size_t plain = std::string_view("nrtbf").find(c);
+            if (c != 'u') {
+                out += plain == std::string_view::npos ? c : "\n\r\t\b\f"[plain];
+                continue;
+            }
+            unsigned code = hex();
+            if (code >= 0xd800 && code < 0xe000) {
+                if (code >= 0xdc00 || !text.starts_with("\\u")) stop("text with half a character");
+                text.remove_prefix(2);
+                code = 0x10000 + ((code - 0xd800) << 10) + (hex() - 0xdc00);
+            }
+            int more = code < 0x80 ? 0 : code < 0x800 ? 1 : code < 0x10000 ? 2 : 3;
+            out += char("\x00\xc0\xe0\xf0"[more] | (code >> (6 * more)));
+            while (more--) out += char(0x80 | ((code >> (6 * more)) & 0x3f));
+        }
+        take('"');
+        return out;
+    }
+};
+
+template <class T> struct Item { using type = void; };
+template <class T> struct Item<std::optional<T>> { using type = T; };
+template <class T> constexpr bool is_optional = !std::is_void_v<typename Item<T>::type>;
+
+// Converts to exactly one type, so no implicit conversion decides what a constructor takes.
+template <class U> struct Only {
+    template <std::same_as<U> V> operator V() const;
+};
+template <class T, class U> concept Takes = std::same_as<T, U> || std::constructible_from<T, Only<U>>;
+template <class T> concept Texts = Takes<T, std::string> || Takes<T, std::string_view> || Takes<T, const char*>;
+
+template <class T> T read(Parser& from) {
+    std::string cell(Parser{from.text}.skip());
+    // The engine ends a number of more than 38 digits with e0.
+    if (cell.ends_with("e0")) cell.resize(cell.size() - 2);
+    auto refuse = [&] { stop("cannot pass " + cell + " as " + type_name(typeid(T))); };
+    if constexpr (is_optional<T>) {
+        if (cell != "null") return read<typename Item<T>::type>(from);
+        from.skip();
+        return std::nullopt;
+    } else if constexpr (std::same_as<T, bool>) {
+        if (cell != "true" && cell != "false") refuse();
+        from.skip();
+        return cell == "true";
+    } else if constexpr (std::same_as<T, char>) {
+        std::string text = cell[0] == '"' ? from.string() : "";
+        if (text.size() != 1) refuse();
+        return text[0];
+    } else if constexpr (std::integral<T>) {
+        T value{};
+        auto [end, error] = std::from_chars(cell.data(), cell.data() + cell.size(), value);
+        if (error != std::errc() || end != cell.data() + cell.size()) refuse();
+        from.skip();
+        return value;
+    } else if constexpr (std::floating_point<T>) {
+        if (!is_number(cell)) refuse();
+        T value = parsed<T>(cell);
+        // Only a number with a fraction may become the nearest one the type can hold.
+        std::size_t point = cell.find('.');
+        bool whole = point == std::string::npos || cell.find_first_not_of('0', point + 1) == std::string::npos;
+        if (!std::isfinite(value) || (whole && digits(value) != cell.substr(0, point))) refuse();
+        from.skip();
+        return value;
+    } else if constexpr (std::is_enum_v<T>) {
+        using Number = std::underlying_type_t<T>;
+        return T(read<std::conditional_t<std::same_as<Number, char>, signed char, Number>>(from));
+    } else if constexpr (requires(T list) { list.emplace_back(read<typename T::value_type>(from)); } &&
+                         !Texts<T>) {
+        T list;
+        from.take('[');
+        for (bool first = true; !from.eat(']'); first = false) {
+            if (!first) from.take(',');
+            list.emplace_back(read<typename T::value_type>(from));
+        }
+        return list;
+    } else {
+        // Decimals and an application's own text types keep the exact text.
+        if (cell[0] != '"' && !is_number(cell)) {
+            if constexpr (std::is_pointer_v<T>)
+                if (cell == "null") return from.skip(), nullptr;
+            refuse();
+        }
+        kept->push_back(cell[0] == '"' ? from.string() : (from.skip(), cell));
+        if constexpr (Takes<T, std::string>) return T(kept->back());
+        else if constexpr (Takes<T, std::string_view>) return T(std::string_view(kept->back()));
+        else {
+            static_assert(Takes<T, const char*>, "Proof Harness passes this parameter as text. Give its type a constructor from std::string");
+            if (kept->back().find('\0') != std::string::npos) stop("C text cannot hold a zero byte");
+            return T(static_cast<const char*>(kept->back().c_str()));
+        }
+    }
+}
+
+std::string json(std::string_view text) {
+    std::string out = "\"";
+    char code[8];
+    for (unsigned char c : text) {
+        if (c == '"' || c == '\\') out += '\\';
+        if (c >= ' ') out += char(c);
+        else out += (std::snprintf(code, sizeof code, "\\u%04x", c), code);
+    }
+    return out + '"';
+}
+
+std::string unsupported(const std::string& reason) {
+    return "{\"$unsupported\":" + json(reason) + "}";
+}
+
+bool is_unicode(std::string_view text) {
+    for (std::size_t i = 0; i < text.size();) {
+        auto at = [&](std::size_t n) { return i + n < text.size() ? (unsigned char)text[i + n] : 0; };
+        unsigned c = at(0), next = at(1);
+        std::size_t more = c < 0x80 ? 0 : c >= 0xc2 && c < 0xe0 ? 1 : (c & 0xf0) == 0xe0 ? 2 : c >= 0xf0 && c < 0xf5 ? 3 : 9;
+        if (more == 9 || (c == 0xe0 && next < 0xa0) || (c == 0xed && next > 0x9f) || (c == 0xf0 && next < 0x90) ||
+            (c == 0xf4 && next > 0x8f)) return false;
+        for (std::size_t n = 1; n <= more; n++) if ((at(n) & 0xc0) != 0x80) return false;
+        i += more + 1;
+    }
+    return true;
+}
+
+// `mark` says that the engine reads this text as an observation of its own, so it may stand for a decimal.
+std::string written(std::string_view text, bool mark = false) {
+    if (!is_unicode(text)) return unsupported("text: not UTF-8");
+    return mark && is_number(text) ? "{\"$text\":" + json(text) + "}" : json(text);
+}
+
+template <class T> constexpr bool is_text = std::same_as<T, char*> || std::same_as<T, const char*> || std::same_as<T, std::string_view>;
+template <class R, class A> constexpr bool is_text<std::basic_string<char, R, A>> = true;
+template <std::size_t N> constexpr bool is_text<char[N]> = true;
+template <class T> concept Text = is_text<std::remove_cv_t<T>>;
+
+// `<<` must be the type's own. Through a conversion, such as operator bool, it would lose the rest of the value.
+template <class T> struct Same {
+    template <class U> requires(std::same_as<U, T> || (std::is_polymorphic_v<U> && std::derived_from<T, U>)) operator const U&() const;
+};
+template <class T> consteval bool is_template() {
+    return std::string_view(__PRETTY_FUNCTION__).find('<') != std::string_view::npos;
+}
+template <class T> concept Handle = requires(const T& value) { *value; value.operator->(); value ? 1 : 0; };
+template <class T> concept Written = std::is_class_v<T> && !Handle<T> && requires(std::ostream& out, const T& value) { out << value; } &&
+    (requires(std::ostream& out, const Same<T>& value) { out << value; } || (is_template<T>() && !std::convertible_to<const T&, bool>));
+template <class T> concept List = std::ranges::range<const T> && !Text<T>;
+template <class T> concept Pair = requires { std::tuple_size<T>::value; } && !List<T>;
+template <class T> concept Object = std::is_class_v<T> && !Text<T> && !Written<T> && !Pair<T> && !List<T> && !Handle<T>;
+
+// A type's own `<<` seldom sets a precision, and the standard one would drop digits.
+struct Digits : std::num_put<char> {
+    template <class F> iter_type put_all(iter_type out, std::ios_base& io, char fill, F value) const {
+        if (io.precision() != 6 || (io.flags() & std::ios_base::floatfield) || !std::isfinite(value))
+            return std::num_put<char>::do_put(out, io, fill, value);
+        return std::ranges::copy(digits(value), out).out;
+    }
+    iter_type do_put(iter_type out, std::ios_base& io, char fill, double value) const override { return put_all(out, io, fill, value); }
+    iter_type do_put(iter_type out, std::ios_base& io, char fill, long double value) const override { return put_all(out, io, fill, value); }
+};
+
+template <class T> std::string streamed(const T& value) {
+    std::ostringstream out;
+    out.imbue(std::locale(std::locale::classic(), new Digits));
+    out << value;
+    return out.str();
+}
+
+// What a map calls this key, unless it has no text of its own.
+template <class T> std::optional<std::string> name(const T& key) {
+    if constexpr (std::same_as<T, bool>) return key ? "true" : "false";
+    else if constexpr (std::same_as<T, char>) return std::string(1, key);
+    else if constexpr (std::integral<T>) return std::to_string(key);
+    else if constexpr (std::is_enum_v<T>) return std::to_string(std::underlying_type_t<T>(key));
+    else if constexpr (std::floating_point<T>) return std::isfinite(key) ? std::optional(digits(key)) : std::nullopt;
+    else if constexpr (Text<T> && !std::is_pointer_v<T>) return std::string(key);
+    else if constexpr (Written<T>) return proof_harness::streamed(key);
+    else return std::nullopt;
+}
+
+// `depth` counts the levels above an observation: 1 for a result that holds several, 0 for one observation.
+template <class T> std::string show(const T& value, int depth = 0) {
+    if constexpr (std::same_as<T, bool>) return value ? "true" : "false";
+    else if constexpr (std::same_as<T, char>) return written({&value, 1});
+    else if constexpr (std::integral<T>) return std::to_string(value);
+    else if constexpr (std::floating_point<T>)
+        return std::isfinite(value) ? digits(value) : unsupported(type_name(typeid(T)) + ": " + std::to_string(value));
+    else if constexpr (std::is_enum_v<T>) return std::to_string(std::underlying_type_t<T>(value));
+    else if constexpr (Text<T>) {
+        if constexpr (std::is_array_v<T>) return written({value, std::find(value, std::end(value), '\0')}, !depth);
+        else {
+            if constexpr (std::is_pointer_v<T>)
+                if (!value) return "null";
+            return written(value, !depth);
+        }
+    } else if constexpr (Handle<T> || (std::is_pointer_v<T> && std::is_class_v<std::remove_pointer_t<T>>)) {
+        if (!value) return "null";
+        std::string held = proof_harness::show(*value, depth);
+        return held == "null" ? unsupported(type_name(typeid(T)) + ": holds a null of its own") : held;
+    } else if constexpr (List<T>) {
+        std::vector<std::string> items;
+        if constexpr (requires { typename T::mapped_type; }) {
+            std::set<std::string> names;
+            for (const auto& [key, item] : value) {
+                std::optional<std::string> found = proof_harness::name(key);
+                if (!found || !is_unicode(*found)) return unsupported("map: a key that is not a number or text");
+                if (!names.insert(*found).second) return unsupported("map: two keys are written as " + *found);
+                items.push_back(json(*found) + ":" + proof_harness::show(item, depth - 1));
+                // An application's own map must not pass for a mark that this caller writes.
+                if (value.size() == 1 && (*found == "$decimal" || *found == "$text" || *found == "$unsupported") && items[0].ends_with('"'))
+                    return unsupported("object: the key " + *found);
+            }
+        } else for (const auto& item : value) {
+            using Item = std::ranges::range_value_t<const T>;
+            if constexpr (std::same_as<Item, T>) return Written<T> ? written(proof_harness::streamed(value), !depth) : unsupported("a list of itself");
+            else items.push_back(proof_harness::show(static_cast<const Item&>(item), depth - 1));
+        }
+        if constexpr (requires { typename T::hasher; } && !requires { typename T::mapped_type; }) std::ranges::sort(items);
+        constexpr bool keyed = requires { typename T::mapped_type; };
+        std::string out;
+        for (const std::string& item : items) out += (out.empty() ? "" : ",") + item;
+        return (keyed ? "{" : "[") + out + (keyed ? "}" : "]");
+    } else if constexpr (Pair<T>) {
+        std::string out;
+        std::apply([&](const auto&... item) { ((out += (out.empty() ? "" : ",") + proof_harness::show(item, depth - 1)), ...); }, value);
+        return "[" + out + "]";
+    } else if constexpr (Written<T>) {
+        std::string text = proof_harness::streamed(value);
+        return is_number(text) ? text : written(text);
+    } else return unsupported(type_name(typeid(T)) + ": give it operator<< or name its fields in the rule");
+}
+
+template <class T> decltype(auto) settled(T&& value) {
+    if constexpr (requires { value.wait(); value.get(); }) return value.get();
+    else return std::forward<T>(value);
+}
+
+template <class R> struct Settled { using type = decltype(proof_harness::settled(std::declval<R>())); };
+template <> struct Settled<void> { using type = void; };
+
+// Smart and raw pointers lead to the object an application's factory made.
+template <class T> auto& target(T& owner) {
+    if constexpr (Handle<T> || (std::is_pointer_v<T> && !Text<T>)) {
+        if (!owner) stop("the factory returned no object");
+        return *owner;
+    } else return owner;
+}
+
+std::string raised(const std::string& name, const std::string& message) {
+    if (!is_unicode(name)) return "{\"$return\":" + unsupported("error: not UTF-8") + "}";
+    return "{\"$raised\":" + json(name) + ",\"message\":" + json(is_unicode(message) ? message : "not UTF-8") + "}";
+}
+
+template <class T> T argument(Parser& from, bool first) {
+    if (!first) from.take(',');
+    return read<T>(from);
+}
+
+template <class... A> std::tuple<std::decay_t<A>...> arguments(Parser& from) {
+    static_assert(((!std::is_lvalue_reference_v<A> || std::is_const_v<std::remove_reference_t<A>>) && ...),
+                  "Proof Harness cannot observe an output parameter. Return the value instead");
+    bool first = true;
+    return std::tuple<std::decay_t<A>...>{argument<std::decay_t<A>>(from, std::exchange(first, false))...};
+}
+
+template <class T, class Members> std::string described(T& value, std::size_t names, bool step, Members members) noexcept {
+    using Bare = std::remove_cv_t<T>;
+    if constexpr (Handle<Bare> || (std::is_pointer_v<Bare> && std::is_class_v<std::remove_pointer_t<Bare>>)) {
+        using Inner = std::remove_cvref_t<decltype(*value)>;
+        if constexpr (Object<Inner>)
+            if (value && names) return members(*value);
+    } else if constexpr (Object<Bare>)
+        if (names) return members(value);
+    // A plain result cannot stand for several observations.
+    constexpr bool plain = Text<Bare> || !(List<Bare> || Pair<Bare> || Handle<Bare>);
+    if (step && names > 1 && plain) return std::string();
+    return "{\"$return\":" + proof_harness::show<Bare>(value, names > 1) + "}";
+}
+
+// Around the application's own call when another caller may be beside it.
+struct Beside {
+    Beside() {
+#if PROOF_HARNESS_TOGETHER
+        rf_begin();
+#endif
+    }
+    ~Beside() {
+#if PROOF_HARNESS_TOGETHER
+        rf_end();
+#endif
+    }
+};
+
+// An observation of the object itself is not possible then.
+void alone([[maybe_unused]] const std::string& action) {
+#if PROOF_HARNESS_TOGETHER
+    rf_alone(action.c_str());
+#endif
+}
+
+// Only the application's own call can raise. Reading its input or result cannot.
+template <class R, class... A, class Call, class Members>
+std::string observed(Parser& from, std::size_t names, bool step, Members members, Call call) {
+    std::tuple<std::decay_t<A>...> inputs = arguments<A...>(from);
+    auto invoke = [&]() -> decltype(auto) { return std::apply([&](auto&... input) -> decltype(auto) { return call(static_cast<A&&>(input)...); }, inputs); };
+    using Result = typename Settled<R>::type;
+    // A reference stays one, so a derived object keeps its own members. Nothing here raises for the application.
+    using Held = std::conditional_t<std::is_lvalue_reference_v<Result>, std::remove_reference_t<Result>*,
+                                    std::optional<std::conditional_t<std::is_void_v<Result>, char, std::decay_t<Result>>>>;
+    Held value{};
+    try {
+        Beside beside;
+        if constexpr (std::is_void_v<Result>) {
+            if constexpr (std::is_void_v<R>) invoke();
+            else proof_harness::settled(invoke());
+        } else if constexpr (std::is_lvalue_reference_v<Result>) value = std::addressof(proof_harness::settled(invoke()));
+        else value.emplace(proof_harness::settled(invoke()));
+    } catch (const std::exception& error) {
+        return raised(type_name(typeid(error)), error.what());
+    } catch (const std::string& error) {
+        return raised(error, error);
+    } catch (const char* error) {
+        return raised(error, error);
+    } catch (...) {
+        return raised(type_name(*abi::__cxa_current_exception_type()), "");
+    }
+    if constexpr (std::is_void_v<Result>) return step ? std::string() : "{\"$return\":null}";
+    else return proof_harness::described(*value, names, step, members);
+}
+
+template <class M, class R, class... A>
+std::string call(Parser& from, std::size_t names, M members, R (*function)(A...)) {
+    return observed<R, A...>(from, names, false, members, function);
+}
+
+#define PROOF_HARNESS_METHODS(NAME, ...) \
+    template <class O, class M, class C, class R, class... A> \
+    std::string NAME(Parser& from, O& owner, std::size_t names, M members, R (C::*method)(A...)) { __VA_ARGS__ } \
+    template <class O, class M, class C, class R, class... A> \
+    std::string NAME(Parser& from, O& owner, std::size_t names, M members, R (C::*method)(A...) const) { __VA_ARGS__ }
+PROOF_HARNESS_METHODS(method,
+    return observed<R, A...>(from, names, false, members, [&](A... input) -> R { return (owner.*method)(std::forward<A>(input)...); });)
+
+PROOF_HARNESS_METHODS(step,
+    std::string reply = observed<R, A...>(from, names, true, members,
+        [&](A... input) -> R { return (owner.*method)(std::forward<A>(input)...); });
+    return reply;)
+
+// A constructor's parameters are its own business, so each input converts to whatever it asks for.
+template <class Owner> struct Argument {
+    std::string_view cell;
+    template <class T> requires(!std::same_as<std::remove_cvref_t<T>, Owner>) operator T() const {
+        Parser from{cell};
+        return read<T>(from);
+    }
+};
+
+struct Unrelated {};
+
+template <class Owner, std::size_t... I> Owner make(Parser& from, std::index_sequence<I...>) {
+    if constexpr (sizeof...(I) > 0)
+        static_assert(!std::constructible_from<Owner, std::enable_if_t<(I >= 0), Unrelated>...>,
+                      "A template constructor takes anything. Name a function of your own that calls the one you want");
+    std::vector<std::string_view> cells;
+    for (std::size_t i = 0; i < sizeof...(I); i++) {
+        if (i) from.take(',');
+        cells.push_back(from.skip());
+    }
+    return Owner(Argument<Owner>{cells[I]}...);
+}
+
+template <class Owner> Owner make(Parser& from) {
+    return make<Owner>(from, std::make_index_sequence<PROOF_HARNESS_WIDTH>());
+}
+
+template <class R, class... A> R make(Parser& from, R (*factory)(A...)) {
+    std::tuple<std::decay_t<A>...> inputs = arguments<A...>(from);
+    return std::apply([&](auto&... input) -> R { return factory(static_cast<A&&>(input)...); }, inputs);
+}
+
+template <class T> std::string missing(const char* name) {
+    stop(type_name(typeid(T)) + " has no accessible field or method named " + name);
+}
+
+#define PROOF_HARNESS_MEMBER(name) \
+    std::string(out.empty() ? "" : ",") + "\"" #name "\":" + [&]() -> std::string { \
+        if constexpr (requires { owner.name(); }) return proof_harness::show(proof_harness::settled(owner.name())); \
+        else if constexpr (requires { owner.name; }) return proof_harness::show(owner.name); \
+        else return proof_harness::missing<std::remove_cvref_t<decltype(owner)>>(#name); \
+    }()
+
+// One object and every reply to a list of actions.
+template <class Step, class O> std::string steps(Parser& row, O& object, Step step) {
+    std::string out;
+    row.take('[');
+    while (!row.eat(']')) {
+        if (!out.empty()) row.take(',');
+        row.take('[');
+        std::string action = row.string();
+        out += (out.empty() ? "" : ",") + step(row, object, action);
+        row.take(']');
+    }
+    return "[" + out + "]";
+}
+
+#if PROOF_HARNESS_TOGETHER
+template <class Make, class Step> struct Together {
+    using Owner = decltype(Make{}(std::declval<Parser&>()));
+
+    // Each caller keeps its own texts. The object is made and read by the third.
+    static std::deque<std::string>* own() { return texts + (rf_beside ? rf_beside->number : 2); }
+
+    static void* made(char* inputs) {
+        Parser row{inputs};
+        kept = own();
+        return new Owner(Make{}(row));
+    }
+
+    static char* ran(void* owner, char* list) {
+        Parser row{list};
+        kept = own();
+        return strdup(steps(row, target(*static_cast<Owner*>(owner)), Step{}).c_str());
+    }
+
+    static void dropped(void* owner) {
+        delete static_cast<Owner*>(owner);
+        for (std::deque<std::string>& own : texts) own.clear();
+        kept = texts;
+    }
+
+    static std::string reply(Parser& row) {
+        row.peek();
+        Parser rest = row;
+        std::string text(rest.skip());
+        if (!rf_two(text.c_str())) return "";
+        row = rest;
+        rf_maker = {made, ran, dropped};
+        char* reply = rf_threads(text.c_str());
+        text = reply;
+        std::free(reply);
+        return text;
+    }
+};
+#endif
+
+template <class Make, class Step> std::string sequence(Parser& row, Make make, Step step) {
+#if PROOF_HARNESS_TOGETHER
+    if (std::string reply = Together<Make, Step>::reply(row); !reply.empty()) return reply;
+#endif
+    row.take('[');
+    auto owner = make(row);
+    if (PROOF_HARNESS_WIDTH) row.take(',');
+    std::string out = steps(row, target(owner), step);
+    row.take(']');
+    return out;
+}
+
+}  // namespace proof_harness
+
+static std::string proof_harness_row(proof_harness::Parser& row) {
+    // PROOF_HARNESS_ROW
+}
+
+int main() {
+    std::FILE* out = fdopen(proof_harness::replies, "w");
+    if (!out) proof_harness::stop("cannot open standard output");
+    for (std::string line; std::getline(std::cin, line);) {
+        proof_harness::Parser batch{line};
+        std::string reply;
+        batch.take('[');
+        while (!batch.eat(']')) {
+            if (!reply.empty()) batch.take(',');
+            reply += (reply.empty() ? "[" : ",") + proof_harness_row(batch);
+            proof_harness::kept->clear();
+        }
+        reply += reply.empty() ? "[]\n" : "]\n";
+        if (std::fwrite(reply.data(), 1, reply.size(), out) != reply.size() || std::fflush(out))
+            proof_harness::stop("cannot write the reply");
+    }
+    return std::fclose(out) ? 2 : 0;
+}

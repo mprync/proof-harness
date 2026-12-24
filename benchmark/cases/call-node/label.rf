@@ -1,0 +1,7 @@
+flow label
+in tier "standard" "express" ""
+in amount 0.00..2.50
+in gift bool
+fails tier == "" "RangeError"
+out label = if(tier == "standard" && amount >= 2.00, "Free", "Paid")
+out words = [tier, if(gift, "gift", null)]

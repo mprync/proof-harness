@@ -1,0 +1,11 @@
+{
+  "covers": "Timers that are due while a scenario moves the clock",
+  "needs": ["python"],
+  "runs": [
+    {"name": "correct", "command": ["prove", "jobs.rf", "--http", "steps.json", "python3", "jobs.py"],
+     "expect": {"status": "pass", "rows": 4}},
+    {"name": "one second too late", "edit": {"jobs.py": ["Timer(1800,", "Timer(1801,"]},
+     "command": ["prove", "jobs.rf", "--http", "steps.json", "python3", "jobs.py"],
+     "expect": {"status": "fail"}, "because": "after"}
+  ]
+}

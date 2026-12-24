@@ -1,0 +1,11 @@
+{
+  "covers": "Two callers at once of an HTTP application with a database: sampled runs that stop at its round trips",
+  "parts": 2,
+  "needs": ["python", "docker:postgres:17-alpine"],
+  "inputs": ["agent/callers.py", "agent/together.py", "agent/databases.py", "agent/db_postgres.py", "plugins/http", "agent/inside.py", "agent/adopt/watch"],
+  "runs": [
+    {"name": "threads", "command": ["prove", "proof.json"], "expect": {"status": "pass", "rows": 18, "coverage": "sampled"}},
+    {"name": "one ticket is sold twice", "edit": {"tickets.py": [" FOR UPDATE", ""]},
+     "command": ["prove", "proof.json"], "expect": {"status": "fail"}, "because": "buy"}
+  ]
+}

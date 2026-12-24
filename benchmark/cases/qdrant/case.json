@@ -1,0 +1,14 @@
+{
+  "covers": "Qdrant: private collection names for each run and every order of two requests",
+  "needs": ["python", "docker:qdrant/qdrant:v1.21.0"],
+  "inputs": ["agent/databases.py", "agent/together.py", "agent/db_http.py", "agent/products/qdrant.json", "benchmark/apps/stores"],
+  "runs": [
+    {"name": "correct", "command": ["prove", "proof.json"], "expect": {"status": "pass", "rows": 8}},
+    {"name": "read, change and write", "edit": {"bank.py": [", \"update_filter\": unchanged})", "})\n        return True"], "withdraw.rf": ["100..101", "101..101"]},
+     "command": ["prove", "proof.json"], "expect": {"status": "fail"}, "because": "balance"},
+    {"name": "a cent is lost", "edit": {"bank.py": ["found[\"balance\"] - amount,", "found[\"balance\"] - amount - 1,"], "withdraw.rf": ["100..101", "101..101"]},
+     "command": ["prove", "proof.json"], "expect": {"status": "fail"}, "because": "balance"},
+    {"name": "an answer before the change", "edit": {"bank.py": ["?wait=true", ""], "withdraw.rf": ["100..101", "101..101"]},
+     "command": ["prove", "proof.json"], "expect": {"status": "fail"}, "because": "status"}
+  ]
+}

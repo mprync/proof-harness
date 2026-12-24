@@ -1,0 +1,3 @@
+{"version": 1, "global": [], "flows": [
+  {"id": "fee", "contract": "fee.rf", "dependencies": [], "watch": [], "worker": ["python3", "app.py"], "call": {"name": "fee"}, "count": 1000, "seed": 1, "branches": "all"}
+]}

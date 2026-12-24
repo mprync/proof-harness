@@ -1,0 +1,25 @@
+{
+  "covers": "An application under load, whose speed is measured and whose answers are all compared",
+  "needs": ["python"],
+  "cores": 2,
+  "inputs": ["agent/load.py"],
+  "runs": [
+    {"name": "correct", "command": ["prove", "pay.rf", "--http", "pay.json", "python3", "app.py"],
+     "expect": {"status": "pass", "rows": 2, "coverage": "measured"}},
+    {"name": "one slow endpoint", "env": {"FAULT": "slow"},
+     "command": ["prove", "pay.rf", "--http", "pay.json", "python3", "app.py"],
+     "expect": {"status": "fail", "coverage": "measured"}, "because": "paid_in_time"},
+    {"name": "one stall that holds up everybody behind it", "env": {"FAULT": "stall"},
+     "command": ["prove", "pay.rf", "--http", "pay.json", "python3", "app.py"],
+     "expect": {"status": "fail", "coverage": "measured"}, "because": "paid_in_time"},
+    {"name": "one wrong answer in a hundred", "env": {"FAULT": "wrong"},
+     "command": ["prove", "pay.rf", "--http", "pay.json", "python3", "app.py"],
+     "expect": {"status": "fail", "coverage": "measured"}, "because": "wrong"},
+    {"name": "one answer in a hundred is missing", "env": {"FAULT": "drops"},
+     "command": ["prove", "pay.rf", "--http", "pay.json", "python3", "app.py"],
+     "expect": {"status": "fail", "coverage": "measured"}, "because": "errors"},
+    {"name": "one payment is lost under load", "env": {"FAULT": "lost"},
+     "command": ["prove", "pay.rf", "--http", "pay.json", "python3", "app.py"],
+     "expect": {"status": "fail", "coverage": "measured"}, "because": "payments"}
+  ]
+}

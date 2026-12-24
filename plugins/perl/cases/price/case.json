@@ -1,0 +1,13 @@
+{
+  "covers": "Perl functions called directly, with whole numbers, money, listed values and errors",
+  "runs": [
+    {"name": "total", "command": ["prove", "price.rf", "--call", "shop.pl:total"], "expect": {"status": "pass", "rows": 1001}},
+    {"name": "fee", "command": ["prove", "fee.rf", "--call", "shop.pl:fee"], "expect": {"status": "pass", "rows": 1506}},
+    {"name": "one too many", "edit": {"shop.pl": ["$_[0] + 7", "$_[0] + 8"]},
+     "command": ["prove", "price.rf", "--call", "shop.pl:total"], "expect": {"status": "fail"}, "because": "total"},
+    {"name": "half a cent up", "edit": {"shop.pl": ["(-2, 'even')", "(-2, '+inf')"]},
+     "command": ["prove", "fee.rf", "--call", "shop.pl:fee"], "expect": {"status": "fail"}, "because": "fee"},
+    {"name": "another error", "edit": {"shop.pl": ["die ValueError->new('no tier')", "die 'no tier'"]},
+     "command": ["prove", "fee.rf", "--call", "shop.pl:fee"], "expect": {"status": "fail"}, "because": "raised die"}
+  ]
+}

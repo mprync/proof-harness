@@ -1,0 +1,18 @@
+{
+  "covers": "MySQL: a private database for each run, exact values, commits and every order of two requests",
+  "needs": ["python", "docker:mysql:9"],
+  "folder": "benchmark/apps/bank",
+  "inputs": ["agent/databases.py", "agent/db_mysql.py", "agent/together.py"],
+  "memory": 700,
+  "runs": [
+    {"name": "correct", "command": ["prove", "proof.json"], "expect": {"status": "pass", "rows": 16}},
+    {"name": "a withdrawal is lost", "edit": {"bank.py": ["\" FOR UPDATE\")", "\"\")"], "withdraw.rf": ["100.00..100.01", "100.01..100.01"]},
+     "command": ["prove", "proof.json"], "expect": {"status": "fail"}, "because": "balance"},
+    {"name": "never committed", "edit": {"bank.py": ["\"COMMIT\"", "\"ROLLBACK\""], "withdraw.rf": ["100.00..100.01", "100.01..100.01"]},
+     "command": ["prove", "proof.json"], "expect": {"status": "fail"}, "because": "balance"},
+    {"name": "a cent is lost", "edit": {"bank.py": ["[balance - amount]", "[round(balance - amount, 1)]"], "withdraw.rf": ["100.00..100.01", "100.01..100.01"]},
+     "command": ["prove", "proof.json"], "expect": {"status": "fail"}, "because": "balance"},
+    {"name": "a name is damaged", "edit": {"bank.py": ["SET balance = ?", "SET owner = 'Zoe', balance = ?"], "withdraw.rf": ["100.00..100.01", "100.01..100.01"]},
+     "command": ["prove", "proof.json"], "expect": {"status": "fail"}, "because": "owner"}
+  ]
+}

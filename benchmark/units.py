@@ -1,0 +1,90 @@
+"""What the unit tests use that they do not import. Each part's stored pass depends on its own entry alone, so a new entry
+here runs nothing else again. A server names its image and the files that only its own part uses,
+and a class that needs no server names what only it uses.
+"""
+HOOKS = ("agent/hooks.py", "agent/*.in")
+DATABASES = "agent/databases.py", "agent/together.py"
+SERVICES = "agent/services.py", "plugins/http"
+ADOPT = "agent/adopt", "agent/challenge.py", *HOOKS, *DATABASES
+# What `plugin check` runs, and what each part of a plugin is reached through.
+CHECKS = "agent/plugin", "benchmark/__init__.py", "benchmark/keeper.py", *DATABASES, "agent/db_plugin.py", "agent/services.py"
+# What a test file reaches without importing it, and into how many parts its slow classes are split.
+UNIT = {
+    "agent/test_beside.py": dict(files=("examples/stock",)),
+    "agent/test_client.py": dict(files=("agent/clock.py", *SERVICES)),
+    "agent/test_browser.py": dict(files=("agent/browser", "plugins/file", *SERVICES, "agent/clock.py"),
+                                  parts={"Steps": 3, "FirefoxSteps": 3, "Audits": 2, "FirefoxAudits": 2, "Looks": 2}),
+    "agent/test_adopt.py": dict(files=ADOPT, parts={"Moves": 4}),
+    "agent/test_adopt_functions.py": dict(files=ADOPT),
+    "agent/test_adopt_reading.py": dict(files=ADOPT),
+    "agent/test_adopt_runners.py": dict(files=ADOPT),
+    "agent/test_adopt_survey.py": dict(files=ADOPT),
+    "agent/test_adopt_traffic.py": dict(files=ADOPT),
+    "agent/test_adopt_watch.py": dict(files=ADOPT),
+    "agent/test_build.py": dict(files=("examples/price",)),
+    "agent/test_bundle.py": dict(files=("agent", "benchmark/*.py", "examples", "plugins", "proof.lock")),
+    "agent/test_cargo.py": dict(files=("examples/price",), parts={"CargoBuild": 5}),
+    "agent/test_challenge.py": dict(files=("plugins/php", "agent/challenge.py", *HOOKS)),
+    "agent/test_checkpoint.py": dict(files=("examples/stock",)),
+    "agent/test_clock.py": dict(files=("plugins/php", *SERVICES, *HOOKS), parts={"Programs": 3}),
+    "agent/test_command.py": dict(files=(*SERVICES, "agent/db_command.py", "agent/db_postgres.py", *DATABASES)),
+    "agent/test_compiled.py": dict(files=("plugins/php", "examples/postage", *HOOKS), parts={
+        "Honest": 8, "ExactManaged": 4, "Classes": 3, "Exact": 6, "Sequences": 9, "Tracked": 4, "Crate": 2}),
+    "agent/test_databases.py": dict(files=("agent/db_asked.py", *SERVICES, *DATABASES), offline={"Offline": ("agent/db_*.py", "agent/products")}, servers={
+        "PROOF_HARNESS_PG": ("postgres:17-alpine",), "PROOF_HARNESS_MYSQL": ("mysql:8.4",), "PROOF_HARNESS_MARIADB": ("mariadb:10.11",),
+        "PROOF_HARNESS_MSSQL": ("mcr.microsoft.com/mssql/server:2022-latest",),
+        "PROOF_HARNESS_ORACLE": ("gvenzl/oracle-free:23-slim",)}),
+    "agent/test_direct.py": dict(files=("plugins/php", "examples/price"), parts={"Proved": 3, "Faults": 2}),
+    "agent/test_frames.py": dict(files=("plugins/memcached", "agent/db_postgres.py", *DATABASES)),
+    "agent/test_folders.py": dict(files=("agent/browser", "agent/clock.py", "agent/load.py", *SERVICES, *DATABASES), parts={
+        "Http": 2, "Clock": 2, "Browser": 2}),
+    "agent/test_hooks.py": dict(files=("examples/price", *HOOKS), parts={"AspNet": 6, "Compiled": 10}),
+    "agent/test_http.py": dict(files=("examples/payments", *DATABASES)),
+    "agent/test_late.py": dict(files=("plugins/file", *SERVICES, *DATABASES), parts={"Late": 7}),
+    "agent/test_late_languages.py": dict(files=("plugins/file", *SERVICES, *DATABASES)),
+    "agent/test_load.py": dict(files=("agent/load.py", "agent/clock.py")),
+    "agent/test_memory.py": dict(files=("plugins/php", "agent/clock.py"), parts={"Python": 4, "Found": 4, "Node": 2, "Php": 2, "Ruby": 2}),
+    "agent/test_object.py": dict(files=("examples/stock",)),
+    "agent/test_outside.py": dict(files=("examples/quote", *SERVICES, "agent/clock.py", "plugins/file", *DATABASES),
+                                  parts={"Programs": 3, "Services": 3, "Sequences": 2}),
+    "agent/test_asked.py": dict(files=DATABASES),
+    "agent/test_inside.py": dict(files=("plugins/memcached", "agent/products", *DATABASES)),
+    "agent/test_inputs.py": dict(files=("plugins/perl", "plugins/php")),
+    "agent/test_kept.py": dict(files=("plugins/php",)),
+    "agent/test_plugins.py": dict(files=("plugins", *CHECKS), parts={"Shipped": 4}),
+    "agent/test_products.py": dict(files=("agent/products", *DATABASES)),
+    "agent/test_python_reload.py": dict(files=("examples/stock",)),
+    "agent/test_replay.py": dict(files=("engine/test/echo.py",)),
+    "agent/test_rich.py": dict(files=("docs", "examples/account")),
+    "agent/test_callers.py": dict(files=("agent/adopt/watch", *SERVICES, *DATABASES), parts={"Rules": 3}),
+    "agent/test_together.py": dict(files=(*SERVICES, *DATABASES)),
+    "agent/test_cancel.py": dict(files=("engine/test/echo.py",)),
+    "agent/test_state.py": dict(files=("plugins/php",)),
+    "agent/test_threads.py": dict(files=("plugins/php", *SERVICES, *HOOKS), parts={"Compiled": 7, "Threads": 4}),
+    "agent/test_threads_languages.py": dict(files=("plugins/php", *SERVICES, *HOOKS, *(
+        f"benchmark/cases/threads-{name}" for name in ("go", "java", "dotnet", "rust", "python")))),
+    "agent/test_schedules.py": dict(parts={"Outcomes": 5}),
+    "agent/test_stores.py": dict(files=("plugins/memcached", "agent/products", "agent/db_postgres.py", *SERVICES, *DATABASES), servers={
+        "PROOF_HARNESS_REDIS": ("redis:8-alpine", "agent/db_redis.py"),
+        "PROOF_HARNESS_VALKEY": ("valkey/valkey:8-alpine", "agent/db_redis.py"),
+        "PROOF_HARNESS_MEMCACHED": ("memcached:1.6-alpine", "agent/db_plugin.py"),
+        "PROOF_HARNESS_MONGODB": ("mongo:7", "agent/db_mongo.py"),
+        "PROOF_HARNESS_SCYLLADB": ("scylladb/scylla:6.2", "agent/db_cassandra.py"),
+        "PROOF_HARNESS_CASSANDRA": ("cassandra:5", "agent/db_cassandra.py"),
+        "PROOF_HARNESS_COUCHDB": ("couchdb:3", "agent/db_http.py"),
+        "PROOF_HARNESS_CLICKHOUSE": ("clickhouse/clickhouse-server:25.8-alpine", "agent/db_http.py"),
+        "PROOF_HARNESS_DYNAMODB": ("amazon/dynamodb-local:3.3.2", "agent/db_http.py"),
+        "PROOF_HARNESS_QDRANT": ("qdrant/qdrant:v1.21.0", "agent/db_http.py"),
+        "PROOF_HARNESS_ARANGODB": ("arangodb:3.12", "agent/db_http.py"),
+        "PROOF_HARNESS_NEO4J": ("neo4j:5-community", "agent/db_http.py"),
+        "PROOF_HARNESS_INFLUXDB": ("influxdb:3-core", "agent/db_http.py"),
+        "PROOF_HARNESS_INFLUXDB2": ("influxdb:2-alpine", "agent/db_http.py"),
+        "PROOF_HARNESS_ELASTICSEARCH": ("elasticsearch:9.2.0", "agent/db_http.py"),
+        "PROOF_HARNESS_OPENSEARCH": ("opensearchproject/opensearch:3", "agent/db_http.py")}),
+    "agent/test_values.py": dict(files=("plugins/php", *HOOKS, *DATABASES), parts={"Callers": 5}),
+    "agent/test_waits.py": dict(files=("plugins/file",)),
+    "benchmark/test_benchmark.py": dict(files=(".",), alone=True),
+    "benchmark/test_gate.py": dict(files=(".",)),
+    "engine/test/check_values.py": dict(parts={"Typed": 3}),
+    "engine/test/check_rich.py": dict(parts={"Rich": 2, "Defects": 2}),
+}

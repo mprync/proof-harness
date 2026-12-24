@@ -1,0 +1,12 @@
+{
+  "covers": "ClickHouse: a private database for each run and every order of two requests",
+  "needs": ["python", "docker:clickhouse/clickhouse-server:25.8-alpine"],
+  "inputs": ["agent/databases.py", "agent/together.py", "agent/db_http.py", "agent/products/clickhouse.json", "benchmark/apps/stores"],
+  "runs": [
+    {"name": "correct", "command": ["prove", "proof.json"], "expect": {"status": "pass", "rows": 8}},
+    {"name": "read, change and write", "edit": {"bank.py": ["balance = balance - ?, changes = arrayPushBack(changes, ?) WHERE balance >= ?\",\n           amount, me,", "balance = ?, changes = arrayPushBack(changes, ?) WHERE balance >= ?\",\n           balance - amount, me,"], "withdraw.rf": ["100..101", "101..101"]},
+     "command": ["prove", "proof.json"], "expect": {"status": "fail"}, "because": "balance"},
+    {"name": "a cent is lost", "edit": {"bank.py": ["           amount, me, amount)", "           amount + 1, me, amount)"], "withdraw.rf": ["100..101", "101..101"]},
+     "command": ["prove", "proof.json"], "expect": {"status": "fail"}, "because": "balance"}
+  ]
+}

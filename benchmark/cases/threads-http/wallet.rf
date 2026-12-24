@@ -1,0 +1,33 @@
+# Two people use one wallet at the same time. What they see must fit one order of their requests.
+flow wallet
+in opening 1..1
+steps 0..1
+threads 2
+state balance = opening
+state saved = 0
+state tickets = 0
+state told = 0
+do deposit
+  set balance = balance + 1
+  set told = told + 1
+  out balance = balance
+do withdraw
+  fails balance == 0 "Short"
+  set balance = balance - 1
+  set told = told + 1
+  out balance = balance
+do save
+  fails balance == 0 "Short"
+  set balance = balance - 1
+  set saved = saved + 1
+  set told = told + 1
+  out saved = saved
+do ticket
+  set told = told + if(tickets == 0, 1, 0)
+  set tickets = tickets + 1
+  out ticket = tickets
+do totals
+  out balance = balance
+  out saved = saved
+do calls
+  out told = told

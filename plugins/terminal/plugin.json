@@ -1,0 +1,12 @@
+{
+  "name": "terminal",
+  "version": "1.0.0",
+  "contract": 1,
+  "run": ["python3", "session.py"],
+  "parts": {
+    "step": {
+      "kinds": ["terminal"], "settings": ["size"], "fields": ["wait"], "take": ["/screen"],
+      "needs": ["app"], "can": ["look", "exact", "repeat"]
+    }
+  }
+}

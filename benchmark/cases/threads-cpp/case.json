@@ -1,0 +1,162 @@
+{
+  "covers": "Two callers at once on one C++ object: many runs, each under ThreadSanitizer",
+  "parts": 4,
+  "needs": [
+    "c++"
+  ],
+  "inputs": [
+    "agent/hooks.py",
+    "agent/hook.*.in",
+    "agent/threads.*.in",
+    "benchmark/cases/threads-python/account.rf"
+  ],
+  "runs": [
+    {
+      "name": "correct",
+      "command": [
+        "prove",
+        "../threads-python/account.rf",
+        "--hook",
+        "account.cpp:Account"
+      ],
+      "expect": {
+        "status": "pass",
+        "rows": 72,
+        "coverage": "sampled"
+      }
+    },
+    {
+      "name": "lost update",
+      "edit": {
+        "account.cpp": [
+          "balance = next;",
+          "hold.unlock();\n        hold.lock();\n        balance = next;"
+        ]
+      },
+      "command": [
+        "prove",
+        "../threads-python/account.rf",
+        "--hook",
+        "account.cpp:Account"
+      ],
+      "expect": {
+        "status": "fail"
+      },
+      "because": "\"balance\""
+    },
+    {
+      "name": "double spend",
+      "edit": {
+        "account.cpp": [
+          "balance -= amount;",
+          "hold.unlock();\n        hold.lock();\n        balance -= amount;"
+        ]
+      },
+      "command": [
+        "prove",
+        "../threads-python/account.rf",
+        "--hook",
+        "account.cpp:Account"
+      ],
+      "expect": {
+        "status": "fail"
+      },
+      "because": "withdraw"
+    },
+    {
+      "name": "torn read",
+      "edit": {
+        "account.cpp": [
+          "now.saved = saved;",
+          "hold.unlock();\n        hold.lock();\n        now.saved = saved;"
+        ]
+      },
+      "command": [
+        "prove",
+        "../threads-python/account.rf",
+        "--hook",
+        "account.cpp:Account"
+      ],
+      "expect": {
+        "status": "fail"
+      },
+      "because": "totals"
+    },
+    {
+      "name": "unsafe lazy start of what every account uses",
+      "edit": {
+        "account.cpp": [
+          "            std::unique_lock also(other);  // Only one counter.\n",
+          ""
+        ]
+      },
+      "command": [
+        "prove",
+        "../threads-python/account.rf",
+        "--hook",
+        "account.cpp:Account"
+      ],
+      "expect": {
+        "status": "fail"
+      },
+      "because": "for the first time in this process"
+    },
+    {
+      "name": "two atomic steps instead of one",
+      "edit": {
+        "account.cpp": [
+          "return ++*counter;",
+          "int next = *counter + 1;\n        *counter = next;\n        return next;"
+        ]
+      },
+      "command": [
+        "prove",
+        "../threads-python/account.rf",
+        "--hook",
+        "account.cpp:Account"
+      ],
+      "expect": {
+        "status": "fail"
+      },
+      "because": "ticket"
+    },
+    {
+      "name": "data race",
+      "edit": {
+        "account.cpp": [
+          "    int deposit() {\n        std::unique_lock hold(lock);\n",
+          "    int deposit() {\n"
+        ]
+      },
+      "command": [
+        "prove",
+        "../threads-python/account.rf",
+        "--hook",
+        "account.cpp:Account"
+      ],
+      "expect": {
+        "status": "fail"
+      },
+      "because": "data race: "
+    },
+    {
+      "name": "deadlock",
+      "edit": {
+        "account.cpp": [
+          "            if (!counter)",
+          "            std::unique_lock hold(lock);\n            if (!counter)"
+        ]
+      },
+      "command": [
+        "prove",
+        "../threads-python/account.rf",
+        "--hook",
+        "account.cpp:Account"
+      ],
+      "expect": {
+        "status": "fail"
+      },
+      "because": "deadlock: "
+    }
+  ]
+}

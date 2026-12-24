@@ -1,0 +1,9 @@
+{
+  "terminal": {"size": [60, 12]},
+  "steps": [
+    {"terminal": "", "wait": "Cents: ", "take": ["/screen/0"]},
+    {"terminal": ["$0", "\r"], "wait": "Cents: ", "take": ["/screen/3"]},
+    {"terminal": ["$1", "\r"], "wait": "Cents: ", "take": ["/screen/3", "/screen/5"]},
+    {"terminal": "q\r", "wait": null, "take": ["/exit"]}
+  ]
+}

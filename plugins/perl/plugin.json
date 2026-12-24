@@ -1,0 +1,14 @@
+{
+  "name": "perl",
+  "version": "1.0.0",
+  "contract": 1,
+  "parts": {
+    "language": {
+      "files": [".pl"],
+      "name": "Perl",
+      "runtime": "perl",
+      "caller": "call.pl",
+      "names": "[A-Za-z_]\\w*(?:::\\w+)*"
+    }
+  }
+}

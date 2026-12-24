@@ -1,0 +1,14 @@
+{
+  "covers": "MongoDB: a private database for each run, exact decimals, transactions and every order of two requests",
+  "needs": ["python", "docker:mongo:7"],
+  "inputs": ["agent/databases.py", "agent/together.py", "agent/db_store.py", "agent/db_bson.py", "agent/db_scram.py", "agent/db_mongo.py", "benchmark/apps/stores"],
+  "runs": [
+    {"name": "correct", "command": ["prove", "proof.json"], "expect": {"status": "pass", "rows": 16}},
+    {"name": "find, then update", "edit": {"bank.py": ["**transaction, startTransaction=True)\n            db.command({\"commitTransaction\": 1, **transaction}, \"admin\")", ")"], "withdraw.rf": ["100.00..100.01", "100.01..100.01"]},
+     "command": ["prove", "proof.json"], "expect": {"status": "fail"}, "because": "balance"},
+    {"name": "an inexact amount", "edit": {"bank.py": ["str(found[\"balance\"] - amount)", "str(float(found[\"balance\"]) - float(amount))"], "withdraw.rf": ["100.00..100.01", "100.01..100.01"]},
+     "command": ["prove", "proof.json"], "expect": {"status": "fail"}, "because": "balance"},
+    {"name": "a field that should not be there", "edit": {"bank.py": ["\"$set\": {\"balance\"", "\"$set\": {\"note\": \"\", \"balance\""], "withdraw.rf": ["100.00..100.01", "100.01..100.01"]},
+     "command": ["prove", "proof.json"], "expect": {"status": "fail"}, "because": "note"}
+  ]
+}

@@ -1,0 +1,19 @@
+[workspace]
+members = ["engine/rules", "engine/bridge", "engine/app", "engine/clock", "engine/time", "engine/load"]
+resolver = "2"
+
+[workspace.package]
+edition = "2021"
+version = "0.2.0"
+license = "MIT"
+repository = "https://github.com/mprync/proof-harness"
+
+[workspace.dependencies]
+serde = { version="1", features=["derive"] }
+serde_json = { version = "1", features = ["arbitrary_precision", "raw_value"] }
+sha2 = "0.11.3"
+hex = "0.4.3"
+proof-harness-rules = { path="engine/rules" }
+proof-harness-bridge = { path="engine/bridge" }
+proof-harness-time = { path="engine/time" }
+proof-harness-load = { path="engine/load" }

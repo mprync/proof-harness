@@ -1,0 +1,9 @@
+flow reminder
+in day    "2028-02-29" "2028-12-30"
+in passed 1798..1799
+
+out today       = day
+out before bool = false
+out early bool  = false
+out late  bool  = true
+out mails       = 1

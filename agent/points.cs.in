@@ -1,0 +1,171 @@
+// Included beside ProofHarness.cs when a rule lets two callers use one object at once. The build runs it once.
+#if PROOF_HARNESS
+#nullable enable
+using System;
+using System.Buffers.Binary;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Reflection;
+using System.Reflection.Emit;
+using System.Reflection.Metadata;
+using System.Reflection.Metadata.Ecma335;
+using System.Reflection.PortableExecutable;
+
+/// <summary>Writes a copy of this assembly in which every read, write and call of the application is a step its caller can stop at.</summary>
+internal static class ProofHarnessPoints
+{
+    private static readonly Dictionary<ushort, OpCode> s_codes = typeof(OpCodes).GetFields(BindingFlags.Public | BindingFlags.Static)
+        .Select(field => (OpCode)field.GetValue(null)!).ToDictionary(code => (ushort)code.Value);
+
+    private readonly record struct Step(int Offset, OpCode Code, int Operand, int End);
+
+    public static void Write(string source, string target)
+    {
+        byte[] image = File.ReadAllBytes(source);
+        using var pe = new PEReader(new MemoryStream(image));
+        MetadataReader metadata = pe.GetMetadataReader();
+        PEHeaders headers = pe.PEHeaders;
+        // The new bodies extend the last section. Everything else keeps its place, and only the methods point elsewhere.
+        SectionHeader last = headers.SectionHeaders[^1];
+        int bodies = last.PointerToRawData + last.SizeOfRawData;
+        var result = new MemoryStream();
+        result.Write(image, 0, bodies);
+        int rows = headers.MetadataStartOffset + metadata.GetTableMetadataOffset(TableIndex.MethodDef);
+        var moved = new List<(int Row, int Address)>();
+        foreach (MethodDefinitionHandle handle in metadata.MethodDefinitions)
+        {
+            MethodDefinition method = metadata.GetMethodDefinition(handle);
+            if (method.RelativeVirtualAddress == 0 || Ours(metadata, method.GetDeclaringType())) continue;
+            moved.Add((MetadataTokens.GetRowNumber(handle), last.VirtualAddress + (int)result.Length - last.PointerToRawData));
+            result.Write(Body(pe.GetMethodBody(method.RelativeVirtualAddress), MetadataTokens.GetRowNumber(handle)));
+            result.Write(new byte[-(int)result.Length & 3]);
+        }
+        int file = headers.PEHeader!.FileAlignment, memory = headers.PEHeader.SectionAlignment;
+        result.Write(new byte[-(int)result.Length & (file - 1)]);
+        byte[] copy = result.ToArray();
+        int size = copy.Length - last.PointerToRawData;
+        foreach ((int row, int address) in moved) Put(rows + (row - 1) * metadata.GetTableRowSize(TableIndex.MethodDef), address);
+        int section = headers.PEHeaderStartOffset + headers.CoffHeader.SizeOfOptionalHeader + 40 * (headers.SectionHeaders.Length - 1);
+        Put(section + 8, size);
+        Put(section + 16, size);
+        Put(headers.PEHeaderStartOffset + 56, (last.VirtualAddress + size + memory - 1) & -memory);
+        File.WriteAllBytes(target, copy);
+
+        void Put(int at, int value) => BinaryPrimitives.WriteInt32LittleEndian(copy.AsSpan(at), value);
+    }
+
+    private static bool Ours(MetadataReader metadata, TypeDefinitionHandle type)
+    {
+        while (metadata.GetTypeDefinition(type).GetDeclaringType() is { IsNil: false } outer) type = outer;
+        return metadata.GetString(metadata.GetTypeDefinition(type).Name).StartsWith(nameof(ProofHarness), StringComparison.Ordinal);
+    }
+
+    private static IEnumerable<Step> Steps(byte[] code)
+    {
+        for (int at = 0; at < code.Length;)
+        {
+            int start = at;
+            OpCode next = s_codes[code[at] == 0xFE ? (ushort)(0xFE00 | code[at + 1]) : code[at]];
+            at += next.Size;
+            int operand = at;
+            at += next.OperandType switch
+            {
+                OperandType.InlineNone => 0,
+                OperandType.ShortInlineBrTarget or OperandType.ShortInlineI or OperandType.ShortInlineVar => 1,
+                OperandType.InlineVar => 2,
+                OperandType.InlineI8 or OperandType.InlineR => 8,
+                OperandType.InlineSwitch => 4 + 4 * BinaryPrimitives.ReadInt32LittleEndian(code.AsSpan(at)),
+                _ => 4,
+            };
+            yield return new Step(start, next, operand, at);
+        }
+    }
+
+    // What another caller can notice, or can change just before.
+    private static bool Shared(OpCode code) => code.Name is "ldobj" or "stobj" or "ldfld" or "stfld" or "ldflda" or "ldsfld" or "stsfld" or "ldsflda"
+        or "call" or "callvirt" or "calli" or "newobj" || code.Name!.StartsWith("ldelem", StringComparison.Ordinal)
+        || code.Name.StartsWith("stelem", StringComparison.Ordinal) || code.Name.StartsWith("ldind", StringComparison.Ordinal)
+        || code.Name.StartsWith("stind", StringComparison.Ordinal);
+
+    private static byte[] Body(MethodBodyBlock body, int row)
+    {
+        byte[] code = body.GetILBytes()!;
+        Step[] steps = [.. Steps(code)];
+        const int Point = 15;  // Two numbers and a call, of five bytes each.
+        var places = new int[code.Length + 1];  // Where each old offset is now.
+        var stops = new bool[steps.Length];
+        int size = 0;
+        for (int i = 0; i < steps.Length; i++)
+        {
+            int real = i;
+            while (steps[real].Code.OpCodeType == OpCodeType.Prefix) real++;  // Nothing may stand between a prefix and its instruction.
+            stops[i] = Shared(steps[real].Code) && (i == 0 || steps[i - 1].Code.OpCodeType != OpCodeType.Prefix);
+            places[steps[i].Offset] = size;
+            size += (stops[i] ? Point : 0) + steps[i].End - steps[i].Offset + (steps[i].Code.OperandType == OperandType.ShortInlineBrTarget ? 3 : 0);
+        }
+        places[code.Length] = size;
+        var result = new MemoryStream();
+        using var write = new BinaryWriter(result);
+        bool regions = body.ExceptionRegions.Length > 0;
+        write.Write((ushort)(0x3003 | (regions ? 8 : 0) | (body.LocalVariablesInitialized ? 16 : 0)));
+        write.Write((ushort)(body.MaxStack + 2));
+        write.Write(size);
+        write.Write(body.LocalSignature.IsNil ? 0 : MetadataTokens.GetToken(body.LocalSignature));
+        int point = typeof(ProofHarnessCaller).GetMethod(nameof(ProofHarnessCaller.Point))!.MetadataToken;
+        for (int i = 0; i < steps.Length; i++)
+        {
+            Step step = steps[i];
+            if (stops[i])
+            {
+                write.Write((byte)0x20);
+                write.Write(row);
+                write.Write((byte)0x20);
+                write.Write(step.Offset);
+                write.Write((byte)0x28);
+                write.Write(point);
+            }
+            int next = i + 1 < steps.Length ? places[steps[i + 1].Offset] : size;
+            ReadOnlySpan<byte> operand = code.AsSpan(step.Operand, step.End - step.Operand);
+            if (step.Code.OperandType == OperandType.ShortInlineBrTarget)
+            {
+                // The long form of a short jump reaches over what is new between them.
+                write.Write((byte)(step.Code == OpCodes.Leave_S ? 0xDD : step.Code.Value + 0x0D));
+                write.Write(places[step.End + (sbyte)operand[0]] - next);
+                continue;
+            }
+            write.Write(code, step.Offset, step.Operand - step.Offset);
+            if (step.Code.OperandType == OperandType.InlineBrTarget)
+                write.Write(places[step.End + BinaryPrimitives.ReadInt32LittleEndian(operand)] - next);
+            else if (step.Code.OperandType == OperandType.InlineSwitch)
+            {
+                write.Write(operand[..4]);
+                for (int n = 4; n < operand.Length; n += 4) write.Write(places[step.End + BinaryPrimitives.ReadInt32LittleEndian(operand[n..])] - next);
+            }
+            else write.Write(operand);
+        }
+        if (!regions) return result.ToArray();
+        write.Write(new byte[-size & 3]);
+        write.Write(0x41 | (24 * body.ExceptionRegions.Length + 4) << 8);
+        foreach (ExceptionRegion region in body.ExceptionRegions)
+        {
+            write.Write((int)region.Kind);
+            Range(region.TryOffset, region.TryLength);
+            Range(region.HandlerOffset, region.HandlerLength);
+            write.Write(region.Kind switch
+            {
+                ExceptionRegionKind.Filter => places[region.FilterOffset],
+                ExceptionRegionKind.Catch => MetadataTokens.GetToken(region.CatchType),
+                _ => 0,
+            });
+        }
+        return result.ToArray();
+
+        void Range(int start, int length)
+        {
+            write.Write(places[start]);
+            write.Write(places[start + length] - places[start]);
+        }
+    }
+}
+#endif

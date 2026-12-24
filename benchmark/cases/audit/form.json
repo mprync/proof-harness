@@ -1,0 +1,7 @@
+{
+  "browser": {"name": "$0"},
+  "steps": [
+    {"browser": "open", "path": "/"},
+    {"browser": "audit", "widths": [360, 1280]}
+  ]
+}

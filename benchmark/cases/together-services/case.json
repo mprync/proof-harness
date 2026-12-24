@@ -1,0 +1,17 @@
+{
+  "covers": "Two requests at once in every order of their calls to a service, with state in memory and with a database",
+  "needs": ["node", "python", "docker:postgres:17-alpine"],
+  "inputs": ["agent/together.py", "agent/services.py", "agent/databases.py", "agent/db_postgres.py", "plugins/http"],
+  "runs": [
+    {"name": "memory", "command": ["prove", "shop.rf", "--http", "shop.json", "node", "shop.cjs"], "expect": {"status": "pass", "rows": 6}},
+    {"name": "a seat is sold twice", "edit": {"shop.cjs": ["  left -= seats;\n  const receipt = await charge(seats);\n", "  const receipt = await charge(seats);\n  left -= seats;\n"]},
+     "command": ["prove", "shop.rf", "--http", "shop.json", "node", "shop.cjs"], "expect": {"status": "fail"}, "because": "no_more_than_there_were"},
+    {"name": "a sale is lost", "edit": {"shop.cjs": ["  left -= seats;\n  const receipt = await charge(seats);\n", "  const before = left;\n  const receipt = await charge(seats);\n  left = before - seats;\n"]},
+     "command": ["prove", "shop.rf", "--http", "shop.json", "node", "shop.cjs"], "expect": {"status": "fail"}, "because": "sold"},
+    {"name": "an answer that arrives late replaces a newer one", "edit": {"shop.cjs": ["Math.max(latest, receipt)", "receipt"]},
+     "command": ["prove", "shop.rf", "--http", "shop.json", "node", "shop.cjs"], "expect": {"status": "fail"}, "because": "receipt"},
+    {"name": "database", "command": ["prove", "proof.json"], "expect": {"status": "pass", "rows": 2}},
+    {"name": "a card is charged twice", "edit": {"orders.py": [" FOR UPDATE", ""]},
+     "command": ["prove", "proof.json"], "expect": {"status": "fail"}, "because": "charges"}
+  ]
+}

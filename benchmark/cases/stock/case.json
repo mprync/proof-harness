@@ -1,0 +1,13 @@
+{
+  "covers": "One rule for a Python class and its JavaScript rewrite, and stored passes that a change makes stale",
+  "needs": ["python", "node"],
+  "folder": "examples/stock",
+  "runs": [
+    {"name": "both languages", "command": ["prove", "port.json"], "expect": {"status": "pass", "checkpoint": {"executed_rows": 62418}}},
+    {"name": "reused", "command": ["prove", "port.json"], "expect": {"status": "pass", "checkpoint": {"executed_rows": 0}}},
+    {"name": "the rewrite forgets a receipt", "edit": {"js/inventory.mjs": ["this.#receipts.set(order, units)", "this.#receipts.set(order, 1)"]},
+     "command": ["prove", "port.json"], "expect": {"status": "fail"}, "because": "retried"},
+    {"name": "the original forgets to ship", "edit": {"service.py": ["self.shipped += units", "self.shipped += 1"]},
+     "command": ["prove", "port.json"], "expect": {"status": "fail"}, "because": "shipped"}
+  ]
+}

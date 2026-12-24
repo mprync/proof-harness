@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "global": [],
+  "flows": [{
+    "id": "BILL-PAY", "contract": "pay.rf", "scenario": "pay.json", "worker": ["python3", "bill.py"],
+    "dependencies": ["bill.py"], "watch": [], "count": 16, "seed": 42, "checkpoint": true
+  }]
+}

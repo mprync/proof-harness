@@ -1,0 +1,27 @@
+{
+  "covers": "Global data that a direct call leaves behind, or that cannot be read",
+  "needs": ["python", "node", "ruby", "php"],
+  "inputs": ["plugins/php"],
+  "runs": [
+    {"name": "Python keeps nothing", "command": ["prove", "square.rf", "--call", "app.py:square"], "expect": {"status": "pass", "kept": {"nothing": 1}}},
+    {"name": "Python keeps a variable", "env": {"KEEP": "global"}, "command": ["prove", "square.rf", "--call", "app.py:square"], "expect": {"status": "pass", "kept": {"changed": 1, "names": ["app.last"]}}},
+    {"name": "Python keeps a class's data", "env": {"KEEP": "class"}, "command": ["prove", "square.rf", "--call", "app.py:square"], "expect": {"status": "pass", "kept": {"changed": 1, "names": ["app.Totals.calls"]}}},
+    {"name": "Python has data that cannot be read", "env": {"KEEP": "unreadable"}, "command": ["prove", "square.rf", "--call", "app.py:square"], "expect": {"status": "pass", "kept": {"unread": 1, "names": ["app.rows (generator)"]}}},
+    {"name": "Node keeps nothing", "command": ["prove", "square.rf", "--call", "app.mjs:square"], "expect": {"status": "pass", "kept": {"nothing": 1}}},
+    {"name": "Node keeps a variable", "env": {"KEEP": "global"}, "command": ["prove", "square.rf", "--call", "app.mjs:square"], "expect": {"status": "pass", "kept": {"changed": 1, "names": ["app.last"]}}},
+    {"name": "Node keeps a class's data", "env": {"KEEP": "class"}, "command": ["prove", "square.rf", "--call", "app.mjs:square"], "expect": {"status": "pass", "kept": {"changed": 1, "names": ["app.Totals"]}}},
+    {"name": "Node has data that cannot be read", "env": {"KEEP": "unreadable"}, "command": ["prove", "square.rf", "--call", "app.mjs:square"], "expect": {"status": "pass", "kept": {"unread": 1, "names": ["app.rows (an iterator)"]}}},
+    {"name": "Ruby keeps nothing", "command": ["prove", "square.rf", "--call", "app.rb:square"], "expect": {"status": "pass", "kept": {"nothing": 1}}},
+    {"name": "Ruby keeps a variable", "env": {"KEEP": "global"}, "command": ["prove", "square.rf", "--call", "app.rb:square"], "expect": {"status": "pass", "kept": {"changed": 1, "names": ["$last"]}}},
+    {"name": "Ruby keeps a class's data", "env": {"KEEP": "class"}, "command": ["prove", "square.rf", "--call", "app.rb:square"], "expect": {"status": "pass", "kept": {"changed": 1, "names": ["Totals.@calls"]}}},
+    {"name": "Ruby has data that cannot be read", "env": {"KEEP": "unreadable"}, "command": ["prove", "square.rf", "--call", "app.rb:square"], "expect": {"status": "pass", "kept": {"unread": 1, "names": ["ROWS (Enumerator)"]}}},
+    {"name": "PHP keeps nothing", "command": ["prove", "square.rf", "--call", "app.php:square"], "expect": {"status": "pass", "kept": {"nothing": 1}}},
+    {"name": "PHP keeps a variable", "env": {"KEEP": "global"}, "command": ["prove", "square.rf", "--call", "app.php:square"], "expect": {"status": "pass", "kept": {"changed": 1, "names": ["square.$last"]}}},
+    {"name": "PHP keeps a class's data", "env": {"KEEP": "class"}, "command": ["prove", "square.rf", "--call", "app.php:square"], "expect": {"status": "pass", "kept": {"changed": 1, "names": ["Totals::$calls"]}}},
+    {"name": "PHP has data that cannot be read", "env": {"KEEP": "unreadable"}, "command": ["prove", "square.rf", "--call", "app.php:square"], "expect": {"status": "pass", "kept": {"unread": 1, "names": ["Totals::$file (stream)"]}}},
+    {"name": "Python keeps a default argument", "env": {"KEEP": "default"}, "command": ["prove", "square.rf", "--call", "app.py:square"], "expect": {"status": "pass", "kept": {"changed": 1, "names": ["app.square"]}}},
+    {"name": "a correct cache passes and is named", "env": {"KEEP": "cache"}, "command": ["prove", "square.rf", "--call", "app.py:square"], "expect": {"status": "pass", "kept": {"changed": 1, "names": ["app.rate"]}}},
+    {"name": "another worker is unknown", "command": ["prove", "claim.json"], "expect": {"status": "pass", "kept": {"unknown": 1}}},
+    {"name": "another worker cannot claim it", "env": {"CLAIM": "1"}, "command": ["prove", "claim.json"], "expect": {"status": "error"}, "because": "unexpected statement of what the application kept"}
+  ]
+}

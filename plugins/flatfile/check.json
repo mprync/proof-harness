@@ -1,0 +1,10 @@
+{
+  "database": {
+    "scenario": {"engine": "flatfile"},
+    "schema": [["set", "amount", 0]],
+    "write": ["set", "amount", "$0"],
+    "read": "amount",
+    "values": [0.10, 12345678901234.5678, 9007199254740993, "Ångström; 'x'", null],
+    "wrong": ["delete", "nothing"]
+  }
+}

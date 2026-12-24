@@ -1,0 +1,9 @@
+# A payment takes the exact amount and leaves one entry, or does nothing at all.
+flow pay
+in opening 10.00..10.01
+in amount 9.99..10.01
+in note "" "Größe; 'x'"
+let enough = amount <= opening
+out exit = 0
+out balance = if(enough, opening - amount, opening)
+out entries = if(enough, [{AMOUNT: amount, NOTE: note}], [])

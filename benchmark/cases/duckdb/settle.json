@@ -1,0 +1,16 @@
+{
+  "database": {
+    "engine": "command",
+    "run": ["sh", "duckdb.sh", "{dir}"],
+    "read": ["sh", "duckdb.sh", "{dir}"],
+    "schema": ["schema.sql"],
+    "env": {"SHOP": "{dir}"}
+  },
+  "reset": [
+    ["INSERT INTO sale VALUES (?, false), (?, false), (5.00, true)", "$0", "$1"]
+  ],
+  "steps": [
+    {"run": ["{app}"], "take": ["exit"]},
+    {"read": "SELECT total, sales FROM day", "take": ["count", "/0/total", "/0/sales"]}
+  ]
+}

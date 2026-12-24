@@ -1,0 +1,26 @@
+{
+  "schema": ["CREATE TABLE payments(id INTEGER PRIMARY KEY, amount INTEGER, version INTEGER)"],
+  "reset": [
+    ["DELETE FROM payments"],
+    ["INSERT INTO payments VALUES(1, ?, 1), (2, 97, 7)", "$1"]
+  ],
+  "browser": {"name": "$0"},
+  "steps": [
+    {"browser": "open", "path": "/payments/1/edit"},
+    {"browser": "see", "css": "#saved"},
+    {"browser": "open", "path": "/payments/1/edit", "tab": "late"},
+    {"browser": "see", "css": "#saved", "tab": "late"},
+    {"browser": "fill", "label": "New amount", "value": "$2"},
+    {"browser": "click", "role": "button", "name": "Save", "answers": {"PUT /payments/1": 200}},
+    {"browser": "see", "role": "status"},
+    {"browser": "see", "css": "#saved"},
+    {"read": "SELECT amount, version FROM payments WHERE id=1"},
+    {"browser": "fill", "label": "New amount", "value": "$3", "tab": "late"},
+    {"browser": "click", "role": "button", "name": "Save", "answers": {"PUT /payments/1": 412}, "tab": "late"},
+    {"browser": "see", "role": "status", "tab": "late"},
+    {"browser": "see", "css": "#saved", "tab": "late"},
+    {"read": "SELECT amount, version FROM payments WHERE id=1"},
+    {"read": "SELECT amount, version FROM payments WHERE id=2"},
+    {"read": "SELECT count(*) FROM payments"}
+  ]
+}

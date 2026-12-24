@@ -1,0 +1,22 @@
+{
+  "port": 7474,
+  "whole": "must",
+  "is": ["GET /", {"/body/neo4j_version": ".+"}],
+  "statement": ["POST /db/neo4j/query/v2", {"statement": "{statement}", "parameters": "{values}"}],
+  "read": ["POST /db/neo4j/query/v2", {"statement": "{statement}", "parameters": "{values}", "accessMode": "Read"}],
+  "reads": ".*",
+  "rows": "/data/values",
+  "wrong": {"/errors": ".*"},
+  "several": "\"statement\".*\"statement\"",
+  "again": "Neo\\.TransientError",
+  "waiting": {"list": "SHOW TRANSACTIONS YIELD status WHERE status STARTS WITH 'Blocked' RETURN status"},
+  "drop": [
+    {"list": "MATCH (n) RETURN 'node' LIMIT 1", "label": "/0", "do": "MATCH (n) DETACH DELETE n"},
+    {"list": "SHOW CONSTRAINTS YIELD name", "label": "/0", "do": "DROP CONSTRAINT `{item}`"},
+    {
+      "list": "SHOW INDEXES YIELD name, type WHERE type <> 'LOOKUP' RETURN name",
+      "label": "/0",
+      "do": "DROP INDEX `{item}`"
+    }
+  ]
+}

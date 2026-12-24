@@ -1,0 +1,16 @@
+{
+  "reuse": true,
+  "database": {
+    "server": "$ENV:PROOF_HARNESS_SERVER",
+    "whole": true,
+    "env": {"URL": "{url}", "NAME": "{name}"}
+  },
+  "reset": [["set", "balance", 0, 0, "$0"]],
+  "steps": [
+    {"together": [
+      [{"http": "POST /withdraw", "json": {"amount": "$1"}, "take": ["status"]}],
+      [{"http": "POST /withdraw", "json": {"amount": "$2"}, "take": ["status"]}]
+    ]},
+    {"read": ["mg", "balance", "v", "t", "f"], "take": ["/v", "/t", "/f"]}
+  ]
+}

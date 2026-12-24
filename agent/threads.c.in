@@ -1,0 +1,1100 @@
+// Two callers at once for C and C++, under ThreadSanitizer. Nothing here orders the callers once both began.
+#define RF_LOCAL __thread
+#define RF_DEEP 6
+#define RF_PATH 65536  // How many steps of a caller can be stopped at.
+#include <dlfcn.h>
+#include <fcntl.h>
+#include <limits.h>
+#include <poll.h>
+#include <errno.h>
+#include <pthread.h>
+#include <sched.h>
+#include <signal.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/syscall.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
+#ifdef __APPLE__
+#include <mach/mach.h>
+#include <mach/mach_vm.h>
+#endif
+#ifdef __cplusplus
+#include <iostream>
+#include <type_traits>
+#endif
+
+// The language's own part supplies a new object, the replies to a list of calls, and its end.
+static struct {
+    void *(*make)(char *inputs);
+    char *(*run)(void *object, char *steps);
+    void (*drop)(void *object);
+} rf_maker;
+
+// A step of the application: the address of its code, and behind it who called that when it is a header of C++.
+struct rf_step { void *at[RF_DEEP]; };
+
+struct rf_caller {
+    void *object;
+    char *steps, *reply;
+    long long wait, times[2002];  // When each call began and ended.
+    struct rf_caller *other;
+    struct rf_step place, stopped;  // The step of the application it reached last, and the one it stops at.
+    uint64_t *path;         // What tells each step apart.
+    struct rf_step *places; // The same steps by their code, in a run without a stop.
+    int stop, passed;       // Stop at this step of its own, or never when 0.
+    int most, met;          // The steps that the other caller may take meanwhile, and how many it had taken at the end of that.
+    int count, fence, number;
+    bool second, rested, resting, ended;
+    bool inside;  // The application's own call.
+#ifdef __APPLE__
+    mach_port_t thread;
+#else
+    int thread;
+#endif
+};
+
+static void rf_refuse(const char *reason) {
+    fprintf(stderr, "Proof Harness: %s\n", reason);
+    exit(2);
+}
+
+static __thread struct rf_caller *rf_beside;
+static __thread bool rf_aside;  // A thread that makes the object or reads it afterwards.
+static bool rf_runs, rf_others;  // Whether a row runs, and whether the application then used a thread of its own.
+static int rf_arrived, rf_done[2] = {-1, -1};
+// The first race of a run: how two places used the same memory. Named after the run, because that starts a program.
+static struct { void *trace[2][64]; int write[2], atomic[2], places; const char *kind; } rf_race;
+
+// Nothing here may look like an agreement between the callers to ThreadSanitizer, so it does not see these functions.
+// It would still see an atomic use, so they share plain values that no compiler may keep back.
+#ifdef __cplusplus
+#define RF_TYPE(value) std::remove_reference_t<decltype(value)>
+#else
+#define RF_TYPE(value) __typeof__(value)
+#endif
+#define RF_SEEN(value) (*(volatile RF_TYPE(value) *)&(value))
+#define RF_TELL(value, now) (*(volatile RF_TYPE(value) *)&(value) = (now))
+
+#ifdef __clang__
+#define RF_UNSEEN __attribute__((no_sanitize("thread", "coverage"), visibility("default"), used))
+#else
+#define RF_UNSEEN __attribute__((no_sanitize_thread, no_sanitize_coverage, visibility("default"), used))
+#endif
+
+#ifdef __APPLE__
+// Objective-C ends a copy of a process that may have had a second thread. Nothing else has begun when this one is made.
+__attribute__((used, section("__DATA,__objc_fork_ok"))) static char rf_fork_ok;
+#endif
+
+RF_UNSEEN static long long rf_now(void) {
+    struct timespec now;
+#ifdef CLOCK_UPTIME_RAW
+    clock_gettime(CLOCK_UPTIME_RAW, &now);  // The other clocks of macOS count whole microseconds.
+#else
+    clock_gettime(CLOCK_MONOTONIC, &now);
+#endif
+    return now.tv_sec * 1000000000LL + now.tv_nsec;
+}
+
+// Whether the system says that this caller waits for something, instead of waiting for a processor.
+RF_UNSEEN static bool rf_waits(struct rf_caller *own) {
+#ifdef __APPLE__
+    thread_basic_info_data_t info;
+    mach_msg_type_number_t size = THREAD_BASIC_INFO_COUNT;
+    return thread_info(RF_SEEN(own->thread), THREAD_BASIC_INFO, (thread_info_t)&info, &size) != KERN_SUCCESS
+        || info.run_state == TH_STATE_WAITING;
+#else
+    char name[60], text[300], *state;  // ThreadSanitizer would see an agreement in the ordinary calls.
+    snprintf(name, sizeof name, "/proc/self/task/%d/stat", RF_SEEN(own->thread));
+    int file = (int)syscall(SYS_openat, -100, name, 0);
+    long size = file < 0 ? 0 : syscall(SYS_read, file, text, sizeof text - 1);
+    if (file >= 0) syscall(SYS_close, file);
+    text[size > 0 ? size : 0] = 0;
+    return !(state = strrchr(text, ')')) || !state[1] || state[2] != 'R';
+#endif
+}
+
+// Let the other caller go on until it ended or waits for something. A caller that asks the same again and again waits too.
+RF_UNSEEN static void rf_rest(struct rf_caller *own) {
+    struct rf_caller *other = own->other;
+    bool before = !RF_SEEN(other->resting);
+    RF_TELL(own->resting, true);
+    RF_TELL(own->rested, true);
+    long long since = rf_now();
+    int from = RF_SEEN(other->passed);
+    for (int seen = -1; !RF_SEEN(other->ended) && !(before && RF_SEEN(other->resting));) {
+        int now = RF_SEEN(other->passed);
+        if (now != seen) since = rf_now();
+        seen = now;
+        long long quiet = rf_now() - since;
+        if (now - from > own->most || quiet > 100000000 || (quiet > 100000 && rf_waits(other))) break;
+    }
+    int last = RF_SEEN(other->passed);
+    own->met = last - from > own->most ? from + own->most : last;
+    RF_TELL(own->resting, false);
+}
+
+RF_UNSEEN static void rf_step_at(struct rf_caller *own, struct rf_step place) {
+    own->place = place;
+    if (own->passed < RF_PATH) {
+        uint64_t name = 0;
+        for (int i = 0; i < RF_DEEP && (i == 0 || place.at[i]); i++) name = (name ^ (uint64_t)(uintptr_t)place.at[i]) * 1099511628211u;
+        own->path[own->passed] = name;
+        if (own->places) own->places[own->passed] = place;
+    }
+    RF_TELL(own->passed, own->passed + 1);
+    if (own->passed != own->stop) return;
+    own->stopped = place;
+    rf_rest(own);
+}
+
+// A return address belongs to the call before it.
+#define RF_CALL(address) ((void *)((char *)(address) - 1))
+
+RF_UNSEEN static void rf_point(void *back) {
+    struct rf_step place = {{RF_CALL(back)}};
+    if (rf_beside && rf_beside->inside) rf_step_at(rf_beside, place);
+    else if (!rf_beside && !rf_aside && RF_SEEN(rf_runs) && !RF_SEEN(rf_others)) RF_TELL(rf_others, true);
+}
+
+#if !PROOF_HARNESS_RACELESS
+// An atomic use may stand in a function of C++'s headers, so its callers say where the application is.
+RF_UNSEEN __attribute__((noinline)) static void rf_atomic(void) {
+    if (!rf_beside || !rf_beside->inside) return;
+    struct rf_step place = {{NULL}};
+    void **frame = (void **)*(void **)__builtin_frame_address(0);
+    for (int i = 0; i < RF_DEEP && frame; i++) {
+        place.at[i] = RF_CALL(frame[1]);
+        void **next = (void **)frame[0];
+        if (next <= frame || next - frame > 100000) break;
+        frame = next;
+    }
+    rf_step_at(rf_beside, place);
+}
+
+// ThreadSanitizer does not follow fences. A store after a release fence releases, and an acquire fence acquires what the
+// loads before it read.
+static __thread struct { void *loaded[32]; unsigned count; bool released; } rf_fence;
+enum { RF_RELAXED, RF_CONSUME, RF_ACQUIRE, RF_RELEASE, RF_BOTH, RF_ALL };
+
+RF_UNSEEN static void rf_loads(const volatile void *from, int order) {
+    if (order != RF_RELAXED && order != RF_RELEASE) return;
+    for (unsigned i = 0; i < 32; i++) if (rf_fence.loaded[i] == from) return;
+    rf_fence.loaded[rf_fence.count++ % 32] = (void *)from;
+}
+
+RF_UNSEEN static int rf_stores(int order) {
+    return !rf_fence.released ? order : order == RF_RELAXED ? RF_RELEASE : order == RF_CONSUME || order == RF_ACQUIRE ? RF_BOTH : order;
+}
+#endif
+
+// C++ lets every caller print at once, although its library then writes the same fields.
+RF_UNSEEN static bool rf_allowed(const void *place) {
+#ifdef __cplusplus
+    for (const std::ios *stream : {static_cast<std::ios *>(&std::cout), static_cast<std::ios *>(&std::cerr), static_cast<std::ios *>(&std::clog)})
+        if (place >= stream && place < stream + 1) return true;
+#endif
+    (void)place;
+    return false;
+}
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+#if PROOF_HARNESS_LIBRARY && !PROOF_HARNESS_RACELESS
+// Another language's compiler tells ThreadSanitizer of every read and write. Each is a step, and is then passed on.
+#define RF_POINTS(use, size) \
+    void __tsan_##use##size##_pc(void *used, void *place); \
+    RF_UNSEEN void __tsan_##use##size(void *used) { \
+        rf_point(__builtin_return_address(0)); \
+        __tsan_##use##size##_pc(used, __builtin_return_address(0)); \
+    }
+RF_POINTS(read, 1) RF_POINTS(read, 2) RF_POINTS(read, 4) RF_POINTS(read, 8) RF_POINTS(read, 16)
+RF_POINTS(write, 1) RF_POINTS(write, 2) RF_POINTS(write, 4) RF_POINTS(write, 8) RF_POINTS(write, 16)
+#else
+// The compiler calls these before every step of the application.
+RF_UNSEEN void __sanitizer_cov_trace_pc(void) { rf_point(__builtin_return_address(0)); }
+#define RF_POINTS(size) \
+    RF_UNSEEN void __sanitizer_cov_load##size(void *used) { (void)used; rf_point(__builtin_return_address(0)); } \
+    RF_UNSEEN void __sanitizer_cov_store##size(void *used) { (void)used; rf_point(__builtin_return_address(0)); }
+RF_POINTS(1) RF_POINTS(2) RF_POINTS(4) RF_POINTS(8) RF_POINTS(16)
+#endif
+
+#if !PROOF_HARNESS_RACELESS
+// The compiler calls these for every atomic use. Each is a step, and is then passed on.
+#ifdef __APPLE__
+#define RF_ATOMIC(result, name, take, give, before) \
+    RF_UNSEEN result __tsan_atomic##name take { \
+        static result (*real) take; \
+        if (!real) real = (result (*) take)dlsym(RTLD_NEXT, "__tsan_atomic" #name); \
+        rf_atomic(); \
+        before; \
+        return real give; \
+    }
+#else  // The linker is asked for these names.
+#define RF_ATOMIC(result, name, take, give, before) \
+    result __real___tsan_atomic##name take; \
+    RF_UNSEEN result __wrap___tsan_atomic##name take { \
+        rf_atomic(); \
+        before; \
+        return __real___tsan_atomic##name give; \
+    }
+#endif
+#define RF_CHANGES(type, name) RF_ATOMIC(type, name, (volatile type *at, type value, int order), (at, value, order), \
+                                         (rf_loads(at, order), order = rf_stores(order)))
+#define RF_SWAPS(type, name, result, wanted) \
+    RF_ATOMIC(result, name, (volatile type *at, type wanted, type value, int order, int other), (at, old, value, order, other), \
+              (rf_loads(at, order), order = rf_stores(order)))
+#define RF_ATOMICS(bits, type) \
+    RF_ATOMIC(type, bits##_load, (const volatile type *at, int order), (at, order), rf_loads(at, order)) \
+    RF_ATOMIC(void, bits##_store, (volatile type *at, type value, int order), (at, value, order), order = rf_stores(order)) \
+    RF_CHANGES(type, bits##_exchange) RF_CHANGES(type, bits##_fetch_add) RF_CHANGES(type, bits##_fetch_sub) \
+    RF_CHANGES(type, bits##_fetch_and) RF_CHANGES(type, bits##_fetch_or) RF_CHANGES(type, bits##_fetch_xor) \
+    RF_CHANGES(type, bits##_fetch_nand) RF_SWAPS(type, bits##_compare_exchange_val, type, old) \
+    RF_SWAPS(type, bits##_compare_exchange_strong, int, *old) RF_SWAPS(type, bits##_compare_exchange_weak, int, *old)
+RF_ATOMICS(8, char) RF_ATOMICS(16, short) RF_ATOMICS(32, int) RF_ATOMICS(64, long long)
+#ifdef __SIZEOF_INT128__
+RF_ATOMICS(128, __int128)
+#endif
+void __tsan_acquire(void *at);
+RF_ATOMIC(void, _thread_fence, (int order), (order), {
+    if (order != RF_RELAXED && order != RF_RELEASE) for (int i = 0; i < 32 && rf_fence.loaded[i]; i++) __tsan_acquire(rf_fence.loaded[i]);
+    if (order >= RF_RELEASE) rf_fence.released = true;
+})
+#endif
+
+#if !PROOF_HARNESS_RACELESS
+void __tsan_on_report(void *report);
+const char *__tsan_default_options(void);
+int __tsan_get_report_data(void *report, const char **kind, int *count, int *stacks, int *uses, int *places, int *locks,
+                           int *threads, int *callers, void **sleep, unsigned long most);
+int __tsan_get_report_mop(void *report, unsigned long index, int *thread, void **place, int *size, int *write, int *atomic,
+                          void **trace, unsigned long most);
+void __sanitizer_set_report_fd(void *file);
+void __sanitizer_set_death_callback(void (*say)(void));
+
+RF_UNSEEN const char *__tsan_default_options(void) {
+    return "suppress_equal_stacks=0:suppress_equal_addresses=0:exitcode=0:atexit_sleep_ms=0:report_thread_leaks=0:detect_deadlocks=0:symbolize=0";
+}
+
+RF_UNSEEN void __tsan_on_report(void *report) {
+    if (rf_race.kind) return;
+    const char *kind;
+    int count, uses, skipped;
+    void *sleep[1];
+    __tsan_get_report_data(report, &kind, &count, &skipped, &uses, &skipped, &skipped, &skipped, &skipped, sleep, 1);
+    for (int i = 0; i < 2 && i < uses; i++) {
+        void *place = NULL;
+        int thread, size;
+        rf_race.places += __tsan_get_report_mop(report, (unsigned long)i, &thread, &place, &size, &rf_race.write[i], &rf_race.atomic[i],
+                                                rf_race.trace[i], 64) != 0;
+        if (rf_allowed(place)) {
+            memset(&rf_race, 0, sizeof rf_race);
+            return;
+        }
+    }
+    rf_race.kind = kind;
+}
+#endif
+#ifdef __cplusplus
+}
+#endif
+
+// "FILE:LINE" of each step that is worth a name. Naming starts a program, so the steps are named together.
+static struct { void *step; char text[100]; } rf_places[4000];
+static int rf_known, rf_named;
+
+RF_UNSEEN static int rf_place(void *step) {
+    int i = 0;
+    while (i < rf_known && rf_places[i].step != step) i++;
+    if (i == rf_known && i < 4000 - 1) rf_places[rf_known++].step = step;
+    return i;
+}
+
+#ifndef __APPLE__
+extern const char __ehdr_start[] __attribute__((visibility("hidden")));  // The linker's name for where this program begins.
+#endif
+
+static void rf_name(void) {
+    char *command, line[2000];
+    size_t size;
+    FILE *to = open_memstream(&command, &size);
+#ifdef __APPLE__
+    Dl_info own;
+    dladdr((void *)rf_name, &own);
+    fprintf(to, "atos -i -fullPath -o '%s' -l %p", own.dli_fname, own.dli_fbase);
+#else
+    fprintf(to, "addr2line -a -i -e /proc/%d/exe", (int)getpid());
+#endif
+    for (int i = rf_named; i < rf_known; i++) {
+#ifdef __APPLE__
+        fprintf(to, " %p", rf_places[i].step);
+#else
+        fprintf(to, " %lx", (unsigned long)((char *)rf_places[i].step - __ehdr_start));
+#endif
+    }
+    fputs(" 2>/dev/null", to);
+    fclose(to);
+    FILE *from = popen(command, "r");
+#ifdef __APPLE__
+    int at = rf_named;
+    const char *next = "\n";  // An empty line ends what belongs to one step.
+#else
+    int at = rf_named - 1;
+    const char *next = "0x";  // The address begins it.
+#endif
+    while (from && fgets(line, sizeof line, from)) {
+        if (!strncmp(line, next, strlen(next))) at++;
+        // The innermost code comes first, and the first of the application is the place to look.
+        if (at < rf_named || at >= rf_known || *rf_places[at].text) continue;
+        char *colon = strrchr(line, ':');
+        // Neither a library's code nor what the compiler made is one. The compiler may know the file alone.
+        if (!colon || strchr("?<", colon[1]) || strstr(line, "/include/") || strstr(line, "/<") || strstr(line, "/rustlib/")
+            || strstr(line, "/rustc/")) continue;
+        colon[atoi(colon + 1) ? 1 + strspn(colon + 1, "0123456789") : 0] = 0;
+        char *file = strrchr(line, '/');
+        snprintf(rf_places[at].text, sizeof rf_places[0].text, "%s", file ? file + 1 : line);
+    }
+    if (from) pclose(from);
+    rf_named = rf_known;
+    free(command);
+}
+
+static void rf_places_of(struct rf_step step) {
+    for (int n = 0; n < RF_DEEP && step.at[n]; n++) rf_place(step.at[n]);
+}
+
+// The first code of the application, or "" when nobody knows it.
+static const char *rf_where(struct rf_step step) {
+    if (!step.at[0]) return "driver.c";
+    const char *file = "";
+    rf_places_of(step);
+    if (rf_known > rf_named) rf_name();
+    for (int n = 0; n < RF_DEEP && step.at[n] && !*file; n++) file = rf_places[rf_place(step.at[n])].text;
+    return file;
+}
+
+// ThreadSanitizer says why it ends the process where it says everything else.
+static FILE *rf_reports;
+
+RF_UNSEEN static void rf_died(void) {
+    char last[4000];
+    off_t size = lseek(fileno(rf_reports), 0, SEEK_END), start = size > (off_t)sizeof last ? size - (off_t)sizeof last : 0;
+    ssize_t count = pread(fileno(rf_reports), last, sizeof last, start);
+    if (count > 0 && write(2, last, (size_t)count) < 0) return;
+}
+
+static bool rf_ours(const char *file) {
+    return !strncmp(file, "driver.c", 8) || !strncmp(file, "main.swift", 10) || !strncmp(file, "driver.rs", 9);
+}
+
+static void rf_raced(FILE *out) {
+    if (!rf_race.places) fprintf(out, "ThreadSanitizer reported %s", rf_race.kind);  // Such as a lock that nobody holds and somebody ends.
+    for (int i = 0; i < rf_race.places; i++)
+        for (int n = 0; n < 64 && rf_race.trace[i][n]; n++) rf_place(RF_CALL(rf_race.trace[i][n]));
+    for (int i = 0; i < rf_race.places; i++) {
+        const char *file = "";
+        for (int n = 0; n < 64 && rf_race.trace[i][n] && !*file; n++) {
+            struct rf_step step = {{RF_CALL(rf_race.trace[i][n])}};
+            file = rf_where(step);
+        }
+        if (!*file) file = "an unknown place";
+        else if (rf_ours(file)) file = "a value that an action returned";
+        fprintf(out, "%s%s%s at %s", i ? ", " : "", rf_race.atomic[i] ? "atomic " : "", rf_race.write[i] ? "write" : "read", file);
+    }
+}
+
+static void rf_mark(void) {
+    struct rf_caller *own = rf_beside;
+    __atomic_fetch_add(&own->fence, 1, __ATOMIC_SEQ_CST);  // What came before is visible to the other caller.
+    long long now;
+    do now = rf_now(); while (own->count && now <= own->times[own->count - 1]);
+    own->times[own->count++] = now;
+    __atomic_fetch_add(&own->fence, 1, __ATOMIC_SEQ_CST);
+}
+
+RF_UNSEEN static void rf_over(struct rf_caller *own) { RF_TELL(own->ended, true); }
+
+RF_UNSEEN static void rf_gate(void) {
+#ifdef __APPLE__
+    RF_TELL(rf_beside->thread, pthread_mach_thread_np(pthread_self()));
+#else
+    RF_TELL(rf_beside->thread, (int)syscall(SYS_gettid));
+#endif
+    __atomic_fetch_add(&rf_arrived, 1, __ATOMIC_SEQ_CST);
+    while (__atomic_load_n(&rf_arrived, __ATOMIC_SEQ_CST) < 2) sched_yield();
+    struct rf_caller *other = rf_beside->other;
+    while (rf_beside->second && !RF_SEEN(other->rested) && !RF_SEEN(other->ended)) {}
+    for (long long both = rf_now(); rf_now() - both < rf_beside->wait;) {}
+}
+
+// Around the application's own call.
+static void rf_begin(void) {
+    if (!rf_beside) return;
+    struct rf_step edge = {{NULL}};
+    if (rf_beside->count) rf_step_at(rf_beside, edge);
+    else rf_gate();
+    rf_mark();
+    rf_beside->inside = true;
+}
+
+static void rf_end(void) {
+    if (!rf_beside) return;
+    rf_beside->inside = false;
+    rf_mark();
+}
+
+RF_UNSEEN static void *rf_call(void *data) {
+    struct rf_caller *own = rf_beside = (struct rf_caller *)data;
+    own->reply = rf_maker.run(own->object, own->steps);
+    if (!own->count) rf_gate();
+    rf_over(own);
+    char number = (char)own->number;
+    return write(rf_done[1], &number, 1) == 1 ? data : NULL;
+}
+
+RF_UNSEEN static void *rf_read(void *data) {
+    rf_aside = true;
+    struct rf_caller *own = (struct rf_caller *)data;
+    own->reply = rf_maker.run(own->object, own->steps);
+    return write(rf_done[1], "", 1) == 1 ? data : NULL;
+}
+
+// An action must return what it shows, because another caller may change the object before it is read.
+static bool rf_alone(const char *action) {
+    if (rf_beside) {
+        fprintf(stderr, "Proof Harness: with two callers at once, %s must return what it shows\n", action);
+        exit(2);
+    }
+    return true;
+}
+
+// One value of a row, as text of its own. `at` moves behind it.
+static char *rf_cell(const char **at) {
+    int depth = 0;
+    bool text = false;
+    const char *start = *at, *end = start;
+    for (; *end && (text || depth || !strchr(",]", *end)); end++) {
+        if (text && *end == '\\') end++;
+        else if (*end == '"') text = !text;
+        else if (!text) depth += (*end == '[' || *end == '{') - (*end == ']' || *end == '}');
+    }
+    *at = end + (*end == ',');
+    return strndup(start, (size_t)(end - start));
+}
+
+// A capital when a call began and a small letter when it ended. A beginning comes first when the clock cannot tell.
+static void rf_history(const struct rf_caller *callers, FILE *out) {
+    int at[2] = {0, 0};
+    while (at[0] < callers[0].count || at[1] < callers[1].count) {
+        long long next[2];
+        for (int i = 0; i < 2; i++) next[i] = at[i] < callers[i].count ? 2 * callers[i].times[at[i]] + at[i] % 2 : LLONG_MAX;
+        int i = next[1] < next[0];
+        fputc("AaBb"[2 * i + at[i]++ % 2], out);
+    }
+}
+
+// Wait until one more thread ended, and say which. -1 when none did.
+static int rf_ended(void) {
+    static int limit = PROOF_HARNESS_STUCK;
+    struct pollfd ready = {rf_done[0], POLLIN, 0};
+    char number = -1;
+    if (poll(&ready, 1, limit) > 0 && read(rf_done[0], &number, 1) == 1) return number;
+    limit = 1000;  // A second one is no surprise.
+    return -1;
+}
+
+// Say which caller does not end, or "" when both did.
+static void rf_wait(const struct rf_caller *callers, char *stuck, size_t size) {
+    static const char *const names = "AB";
+    bool ended[2] = {false, false};
+    while (!(ended[0] && ended[1])) {
+        int number = rf_ended();
+        if (number >= 0) {
+            ended[number] = true;
+            continue;
+        }
+        size_t used = 0;
+        for (int i = 0; i < 2; i++) {
+            const char *file = ended[i] ? "" : rf_where(callers[i].place);
+            used += (size_t)snprintf(stuck + used, size - used, "%s%c %s%s", i ? ", " : "", names[i],
+                                     ended[i] ? "ended" : *file ? "does not end after " : "does not end", file);
+        }
+        return;
+    }
+}
+
+static long long rf_random(long long below) {
+    static uint64_t state = 88172645463325252u;
+    state ^= state << 13, state ^= state >> 7, state ^= state << 17;
+    return (long long)(state % (uint64_t)below);
+}
+
+// Whether a row has a sequence for each caller behind its inputs.
+static bool rf_two(const char *row) {
+    int cells = 0;
+    for (const char *at = row + 1; *at && *at != ']'; cells++) free(rf_cell(&at));
+    return cells == PROOF_HARNESS_WIDTH + 2;
+}
+
+// How the callers meet in one run: a start of B this long after A, or the steps at which they stop. What came of it follows.
+struct rf_way {
+    int run, first, stop[2], most;
+    bool natural, fresh;
+    long long late;
+    int passed[2], met;  // The steps of each caller, and how many of them the second took while the first one stopped.
+    struct rf_step at[2];
+    long long took[2];
+    char end;  // 'd' for a deadlock and 'r' for a race.
+};
+
+static void rf_order(const struct rf_way *way, FILE *out) {
+    fprintf(out, "\"order\":\"run %d", way->run);
+    bool any = false;
+    if (way->natural) fprintf(out, ": %c %lld ns after %c", "BA"[way->late < 0], llabs(way->late), "AB"[way->late < 0]);
+    const char *before = ":";
+    for (int n = 0; n < 2; n++) {
+        int i = n ^ way->first;
+        if (!way->stop[i] || way->passed[i] < way->stop[i]) continue;
+        any = true;
+        const char *file = rf_where(way->at[i]);
+        fprintf(out, "%s %c stops at %s", before, "AB"[i], !*file ? "an unknown place" : !rf_ours(file) ? file : "the edge of a call");
+        before = ",";
+    }
+    if (!any && !way->natural) fprintf(out, ": %c first", "AB"[way->first]);
+    if (way->fresh) fputs(", for the first time in this process", out);
+    fputc('"', out);
+}
+
+static uint64_t rf_hash(uint64_t hash, const void *data, size_t size) {
+    for (const unsigned char *at = (const unsigned char *)data; size--;) hash = (hash ^ *at++) * 1099511628211u;
+    return hash ? hash : 1;
+}
+
+// Whether this comes for the first time.
+static bool rf_new(uint64_t hash) {
+    static uint64_t *seen;
+    static size_t count, space;
+    if (2 * count >= space) {
+        size_t before = space;
+        uint64_t *old = seen;
+        seen = (uint64_t *)calloc(space = space ? 2 * space : 1024, sizeof *seen);
+        count = 0;
+        for (size_t i = 0; i < before; i++) if (old[i]) rf_new(old[i]);
+        free(old);
+    }
+    size_t at = hash % space;
+    while (seen[at] && seen[at] != hash) at = (at + 1) % space;
+    if (seen[at]) return false;
+    seen[at] = hash, count++;
+    return true;
+}
+
+// The steps of each caller in the last run.
+static uint64_t *rf_path[2];
+static struct rf_step *rf_code[2];
+
+static int rf_least(int a, int b) { return a < b ? a : b; }
+
+// Run both sequences beside each other once, on a new object. Returns what came of it as text of its own.
+static char *rf_once(const char *inputs, char *const *steps, struct rf_way *way) {
+    char stuck[700] = "", *text;
+    size_t size;
+    FILE *out = open_memstream(&text, &size);
+    if (pipe(rf_done)) rf_refuse("cannot open a pipe");
+    // The application may keep a text, so each run has its own until the object ends.
+    char *given[4] = {strdup(inputs), strdup(steps[0]), strdup(steps[1]), strdup(steps[2])};
+    void *object = rf_maker.make(given[0]);
+    struct rf_caller *callers = (struct rf_caller *)calloc(2, sizeof *callers);
+    pthread_t threads[2], reader;
+    rf_arrived = 0;
+    for (int i = 0; i < 2; i++) {
+        callers[i].other = &callers[!i];
+        callers[i].object = object;
+        callers[i].steps = given[i + 1];
+        callers[i].number = i;
+        callers[i].wait = i ? way->late : -way->late;
+        callers[i].stop = way->stop[i];
+        callers[i].second = !way->natural && i != way->first;
+        callers[i].most = way->most ? way->most : INT_MAX;
+        if (!rf_path[i]) rf_path[i] = (uint64_t *)malloc(RF_PATH * sizeof **rf_path);
+        callers[i].path = rf_path[i];
+        if (!way->natural && !way->stop[0] && !way->stop[1]) {
+            if (!rf_code[i]) rf_code[i] = (struct rf_step *)malloc(RF_PATH * sizeof **rf_code);
+            callers[i].places = rf_code[i];
+        }
+    }
+    for (int i = 0; i < 2; i++) if (pthread_create(&threads[i], NULL, rf_call, &callers[i])) rf_refuse("cannot start a thread");
+    rf_wait(callers, stuck, sizeof stuck);
+    for (int i = 0; i < 2; i++) {
+        way->at[i] = callers[i].stopped;
+        way->passed[i] = callers[i].passed;
+        if (stuck[0]) rf_path[i] = NULL, rf_code[i] = NULL;  // The caller may still write there.
+    }
+    way->met = callers[way->first].met;
+    if (!stuck[0]) {
+        for (int i = 0; i < 2; i++) {
+            pthread_join(threads[i], NULL);
+            for (int n = 0; callers[i].places && n < rf_least(callers[i].passed, RF_PATH); n++)
+                if (rf_new(rf_path[i][n])) rf_places_of(callers[i].places[n]);  // They get their names together.
+            way->took[i] = callers[i].count ? callers[i].times[callers[i].count - 1] - callers[i].times[0] : 0;
+        }
+        // A caller may have kept a lock, so the reads have a thread of their own too.
+        struct rf_caller *reads = (struct rf_caller *)calloc(1, sizeof *reads);
+        reads->object = object;
+        reads->steps = given[3];
+        if (pthread_create(&reader, NULL, rf_read, reads)) rf_refuse("cannot start a thread");
+        if (rf_ended() < 0) snprintf(stuck, sizeof stuck, "the reads after both callers do not end");
+        else {
+            pthread_join(reader, NULL);
+            rf_maker.drop(object);
+            fputs("\"history\":\"", out);
+            rf_history(callers, out);
+            fprintf(out, "\",\"replies\":[%s,%s],\"after\":%s", callers[0].reply, callers[1].reply, reads->reply);
+            for (int i = 0; i < 4; i++) free(given[i]);
+            for (int i = 0; i < 2; i++) free(callers[i].reply);
+            free(callers);
+            free(reads->reply);
+            free(reads);
+        }
+    }
+    close(rf_done[0]);
+    close(rf_done[1]);
+    if (stuck[0] || rf_race.kind) {
+        way->end = stuck[0] ? 'd' : 'r';
+        rewind(out);
+        if (stuck[0]) fputs(stuck, out);
+        else rf_raced(out);
+        fputc(0, out);
+    }
+    fclose(out);
+    return text;
+}
+
+// Say in the result what this proof leaves out.
+RF_UNSEEN static void rf_note(void) {
+    static bool said;
+    const char *file = getenv("PROOF_HARNESS_NOTES");
+    if (said || !file || !RF_SEEN(rf_others)) return;
+    said = true;
+    FILE *notes = fopen(file, "a");
+    if (!notes) rf_refuse("cannot write a note");
+    fputs("the application also works on threads of its own, and nothing stopped those\n", notes);
+    fclose(notes);
+}
+
+static bool rf_send(int to, const void *from, size_t size) {
+    for (const char *at = (const char *)from; size;) {
+        ssize_t count = write(to, at, size);
+        if (count < 0 && errno == EINTR) continue;
+        if (count <= 0) return false;
+        at += count, size -= (size_t)count;
+    }
+    return true;
+}
+
+static bool rf_receive(int from, void *to, size_t size) {
+    for (char *at = (char *)to; size;) {
+        ssize_t count = read(from, at, size);
+        if (count < 0 && errno == EINTR) continue;
+        if (count <= 0) return false;
+        at += count, size -= (size_t)count;
+    }
+    return true;
+}
+
+static bool rf_send_text(int to, const char *text) {
+    size_t size = strlen(text) + 1;
+    return rf_send(to, &size, sizeof size) && rf_send(to, text, size);
+}
+
+static char *rf_receive_text(int from) {
+    size_t size;
+    if (!rf_receive(from, &size, sizeof size)) return NULL;
+    char *text = (char *)malloc(size);
+    return rf_receive(from, text, size) ? text : NULL;
+}
+
+// What the application keeps in static data, it starts once. A process that waits before the first code of the application
+// makes a copy of itself for each run that is asked for, and every copy has everything still to start.
+static int rf_ask[2], rf_answer[2];
+static struct rf_way *rf_copy;  // The run of this process when it is a copy.
+
+#if defined(__APPLE__) && !PROOF_HARNESS_RACELESS
+// ThreadSanitizer reserves 125 TB, which macOS keeps as a million pieces, so a copy takes long to make and to end. All but
+// 40,000 of them are for addresses that nobody can use, and the copies do without those. They all lie from 2 TB up. What it
+// reserves below, between the application's own memory, is a table that it still fills: its list of large allocations.
+RF_UNSEEN static void rf_tidy(void) {
+    bool known = false;  // Whether the detector closed 2 to 16 TB. Its notes on those addresses are then of no use either.
+    mach_vm_address_t at = 0x020000000000, start = 0;
+    for (bool more = true; more;) {
+        natural_t depth = 0;
+        mach_vm_size_t size = 0;
+        struct vm_region_submap_info_64 piece;
+        mach_msg_type_number_t count = VM_REGION_SUBMAP_INFO_COUNT_64;
+        more = !mach_vm_region_recurse(mach_task_self(), &at, &size, &depth, (vm_region_recurse_info_t)&piece, &count);
+        bool notes = (at >= 0x140000000000 && at < 0x300000000000) || (at >= 0x310000000000 && at < 0x380000000000);
+        bool empty = more && piece.user_tag == VM_MEMORY_SANITIZER && !piece.pages_resident && !piece.ref_count;
+        empty = empty && (!piece.protection || (known && notes));
+        if (start && !empty) {
+            known = known || (start == 0x020000000000 && at == 0x100000000000);
+            mach_vm_deallocate(mach_task_self(), start, at - start);
+        }
+        start = !empty ? 0 : start ? start : at;
+        at += size;
+    }
+}
+#else
+static void rf_tidy(void) {}
+#endif
+
+// The next copy is made while one runs, because that takes the longest. It goes on to the ordinary main when it is asked for
+// a run, with the row as its only input.
+static bool rf_next(int taken) {
+    static struct rf_way way;
+    char *row = rf_receive(rf_ask[0], &way, sizeof way) ? rf_receive_text(rf_ask[0]) : NULL;
+    if (!row) return false;
+    FILE *input = tmpfile();
+    if (!input || fprintf(input, "[%s]\n", row) < 0 || fflush(input) || lseek(fileno(input), 0, SEEK_SET) || dup2(fileno(input), 0)) _exit(2);
+    if (write(taken, "", 1) != 1) _exit(2);
+    fclose(input);
+    close(taken);
+    free(row);
+    rf_copy = &way;
+    return true;
+}
+
+static void rf_serve(void) {
+    int nothing = open("/dev/null", O_RDWR), taken[2];
+    if (dup2(nothing, 0) || dup2(nothing, 1) != 1 || pipe(taken)) _exit(2);
+    char one;
+    if (read(rf_ask[0], &one, 1) != 1) _exit(0);  // This process has no two callers.
+    rf_tidy();
+    for (struct pollfd next = {taken[0], POLLIN, 0};;) {
+        pid_t copy = fork();
+        if (copy < 0) _exit(2);
+        if (!copy) {
+            close(taken[0]);
+            if (rf_next(taken[1])) return;
+            _exit(3);  // Nobody asks any more.
+        }
+        for (int ready = 0; ready <= 0; ready = poll(&next, 1, 20)) {
+            int status = 0;
+            while (waitpid(-1, &status, WNOHANG) > 0) if (status) {
+                kill(copy, SIGKILL);  // It would keep the answers open, for which somebody may wait.
+                _exit(WIFEXITED(status) && WEXITSTATUS(status) == 3 ? 0 : 2);
+            }
+        }
+        if (read(taken[0], &one, 1) != 1) _exit(2);
+    }
+}
+
+__attribute__((constructor(101))) static void rf_start(void) {
+    if (pipe(rf_ask) || pipe(rf_answer)) rf_refuse("cannot open a pipe");
+    pid_t server = fork();
+    if (server < 0) rf_refuse("cannot start a process");
+    if (!server) {
+        close(rf_ask[1]);
+        close(rf_answer[0]);
+        rf_serve();
+        return;
+    }
+    close(rf_ask[0]);
+    close(rf_answer[1]);
+}
+
+static char *rf_afresh(const char *row, struct rf_way *way) {
+    way->fresh = true;
+    bool sent = rf_send(rf_ask[1], way, sizeof *way) && rf_send_text(rf_ask[1], row);
+    char *text = sent && rf_receive(rf_answer[0], way, sizeof *way) ? rf_receive_text(rf_answer[0]) : NULL;
+    for (int i = 0; i < 2 && text && !way->end; i++)
+        if (!rf_receive(rf_answer[0], rf_path[i], (size_t)rf_least(way->passed[i], RF_PATH) * sizeof **rf_path)) text = NULL;
+    if (!text) rf_refuse("the application ended the process when it was called for the first time in it");
+    return text;
+}
+
+// Every different outcome of a row, and how often it came.
+struct rf_found { char *text; struct rf_way way; int times; };
+
+static bool rf_keep(struct rf_found *found, int *kinds, char *text, const struct rf_way *way) {
+    int same = 0;
+    while (same < *kinds && strcmp(found[same].text, text)) same++;
+    if (same == *kinds) found[(*kinds)++] = (struct rf_found){text, *way, 0};
+    else free(text);
+    found[same].times++;
+    return !way->end;
+}
+
+// Which of `count` steps, or pairs of steps, get a turn: all of the lowest rank first. A rank that has more than there is room
+// for is spread evenly, with chances that every run of the proof repeats.
+static int rf_choose(const unsigned char *rank, int count, int room, int *chosen) {
+    uint64_t state = 88172645463325252u;
+    int all = 0;
+    for (int now = 0; now < 4 && all < room; now++) {
+        int same = 0, seen = 0, taken = 0, turns;
+        for (int i = 0; i < count; i++) same += rank[i] == now;
+        turns = rf_least(same, room - all);
+        long long next = 0;
+        for (int i = 0; i < count && taken < turns; i++) {
+            if (rank[i] != now) continue;
+            if (seen == taken * (long long)same / turns) {
+                long long wide = (taken + 1) * (long long)same / turns - seen;
+                state ^= state << 13, state ^= state >> 7, state ^= state << 17;
+                next = seen + (long long)(state % (uint64_t)wide);
+            }
+            if (seen++ == next) chosen[all++] = i, taken++;
+        }
+    }
+    return all;
+}
+
+// How many earlier steps were at the place of each one, up to 3: a loop comes to the same places again and again.
+static void rf_again(const uint64_t *path, int count, unsigned char *again) {
+    size_t space = 4;
+    while (space < 2 * (size_t)count) space *= 2;
+    uint64_t *seen = (uint64_t *)calloc(space, sizeof *seen);
+    unsigned char *times = (unsigned char *)calloc(space, 1);
+    for (int i = 0; i < count; i++) {
+        uint64_t name = path[i] ? path[i] : 1;
+        size_t at = (name ^ name >> 32) % space;
+        while (seen[at] && seen[at] != name) at = (at + 1) % space;
+        seen[at] = name;
+        again[i] = times[at];
+        times[at] += times[at] < 3;
+    }
+    free(seen);
+    free(times);
+}
+
+// Rank the steps of a first time: those at places that no later time comes to, then everything between the first and the last
+// step that differs, then the rest. Answers how many have a turn: few of the rest, because a copy takes long to make.
+static int rf_rank_start(const uint64_t *later, int before, const uint64_t *path, int count, unsigned char *rank) {
+    int from = 0, to = 0;
+    while (from < count && from < before && path[from] == later[from]) from++;
+    while (to < count - from && to < before - from && path[count - 1 - to] == later[before - 1 - to]) to++;
+    uint64_t *both = (uint64_t *)malloc((size_t)(before + count + 1) * sizeof *both);
+    unsigned char *again = (unsigned char *)malloc((size_t)(before + count + 1));
+    memcpy(both, later, (size_t)before * sizeof *both);
+    memcpy(both + before, path, (size_t)count * sizeof *both);
+    rf_again(both, before + count, again);
+    int room = PROOF_HARNESS_REST;
+    for (int i = 0; i < count; i++) {
+        rank[i] = !again[before + i] ? 0 : i >= from && i < count - to ? 1 : 2;
+        room += rank[i] < 2;
+    }
+    free(both);
+    free(again);
+    return rf_least(room, PROOF_HARNESS_STARTS);
+}
+
+// What the steps of one caller in the last run were.
+static uint64_t rf_route(uint64_t hash, const struct rf_way *way, int caller) {
+    hash = rf_hash(hash, &way->passed[caller], sizeof(int));
+    return rf_hash(hash, rf_path[caller], (size_t)rf_least(way->passed[caller], RF_PATH) * sizeof(uint64_t));
+}
+
+// What the application did and answered in the last run, which shows the state that it was in.
+static uint64_t rf_state(uint64_t hash, const char *text, const struct rf_way *way) {
+    return way->end ? hash : rf_route(rf_route(rf_hash(hash, text, strlen(text)), way, 0), way, 1);
+}
+
+// Run once with stops. One run in four is left alone: B may start at any moment of A, and A at any of B.
+static bool rf_try(const char *inputs, char *const *steps, struct rf_found *found, int *kinds, int *run, long long *took, struct rf_way *way) {
+    if (*run % 4 == 0) {
+        struct rf_way natural = {0};
+        natural.run = ++*run;
+        natural.natural = true;
+        natural.late = rf_random(took[0] + took[1] + 1) - took[1];
+        char *text = rf_once(inputs, steps, &natural);
+        // One interruption does not count for much.
+        for (int i = 0; i < 2; i++) took[i] = natural.took[i] < 2 * took[i] + 1000 ? natural.took[i] : 2 * took[i] + 1000;
+        if (!rf_keep(found, kinds, text, &natural)) return false;
+    }
+    way->run = ++*run;
+    char *text = rf_once(inputs, steps, way);
+    return rf_keep(found, kinds, text, way);
+}
+
+// Run both sequences beside each other many times. Which step meets which is partly left to chance, so this is a sample.
+static char *rf_threads(const char *row) {
+    rf_aside = true;
+    RF_TELL(rf_runs, true);
+    static struct rf_found found[2 * (PROOF_HARNESS_STEPS + PROOF_HARNESS_PAIRS + 2 * PROOF_HARNESS_STARTS)];
+    int kinds = 0, run = 0;
+    char *inputs, *steps[3] = {NULL, NULL, strdup(PROOF_HARNESS_AFTER)};
+    {
+        const char *at = row + 1, *start = at;
+        for (int i = 0; i < PROOF_HARNESS_WIDTH; i++) free(rf_cell(&at));
+        inputs = strndup(start, (size_t)(at - start));
+        for (int i = 0; i < 2; i++) steps[i] = rf_cell(&at);
+    }
+    long long took[2] = {0, 0};
+#if !PROOF_HARNESS_RACELESS
+    if (!rf_reports) {
+        if (!(rf_reports = tmpfile())) rf_refuse("cannot open a file for the race detector");
+        __sanitizer_set_report_fd((void *)(intptr_t)fileno(rf_reports));  // The reply names the race.
+        __sanitizer_set_death_callback(rf_died);
+    }
+#endif
+    if (rf_copy) {
+        char *text = rf_once(inputs, steps, rf_copy);
+        rf_note();
+        bool sent = rf_send(rf_answer[1], rf_copy, sizeof *rf_copy) && rf_send_text(rf_answer[1], text);
+        for (int i = 0; i < 2 && sent && !rf_copy->end; i++)
+            sent = rf_send(rf_answer[1], rf_path[i], (size_t)rf_least(rf_copy->passed[i], RF_PATH) * sizeof **rf_path);
+        _exit(sent ? 0 : 2);
+    }
+    static bool prepared;  // Copies come later in the row, and by then the other process is ready to make them.
+    if (!prepared) prepared = rf_send(rf_ask[1], "", 1);
+    bool good = true;
+    int tried[3] = {0, 0, 0}, chosen[PROOF_HARNESS_STEPS + PROOF_HARNESS_PAIRS + 1];
+    long long possible[3] = {0, 0, 0};
+    uint64_t row_name = rf_hash(3, row, strlen(row));
+    // One caller after the other. A row that comes back and does the same again has been here before.
+    uint64_t state = row_name, *alone[2] = {NULL, NULL};
+    int count[2] = {0, 0}, most = 0;
+    for (int first = 0; first < 2 && good; first++) {
+        struct rf_way way = {0};
+        way.run = ++run;
+        way.first = first;
+        char *text = rf_once(inputs, steps, &way);
+        state = rf_state(state, text, &way);
+        if (!(good = rf_keep(found, &kinds, text, &way))) break;
+        count[first] = rf_least(way.passed[first], RF_PATH);
+        possible[0] += way.passed[first];
+        for (int i = 0; i < 2; i++) if (way.passed[i] > most) most = way.passed[i];
+        alone[first] = (uint64_t *)malloc(((size_t)count[first] + 1) * sizeof(uint64_t));
+        memcpy(alone[first], rf_path[first], (size_t)count[first] * sizeof(uint64_t));
+    }
+    bool known = good && !rf_new(state);
+    if (known) possible[0] = 0;
+    // One caller that takes many more steps than it ever needs waits in a loop.
+    most = rf_least(10 * most + 1000, 10000);
+    // Each caller stops at each of its steps until the other ended or waits. Then come pairs: the other caller stops as well, at
+    // one of the steps that it took meanwhile, until the first ended or waits.
+    struct { int first, stop, from; } stops[PROOF_HARNESS_STEPS + 1];
+    unsigned char *pairs = NULL;
+    int turns = 0, many = 0;
+    for (int first = 0; first < 2 && good && !known; first++) {
+        unsigned char *rank = (unsigned char *)malloc((size_t)count[first] + 1);
+        rf_again(alone[first], count[first], rank);
+        int room = PROOF_HARNESS_STEPS - rf_least(count[!first], PROOF_HARNESS_STEPS / 2);
+        int all = rf_choose(rank, count[first], first ? rf_least(room, PROOF_HARNESS_STEPS - turns) : room, chosen);
+        for (int n = 0; n < all && good; n++) {
+            struct rf_way way = {0};
+            way.first = first;
+            way.most = most;
+            way.stop[first] = chosen[n] + 1;
+            good = rf_try(inputs, steps, found, &kinds, &run, took, &way);
+            tried[0]++;
+            int met = good ? rf_least(way.met, RF_PATH) : 0;
+            possible[1] += good ? way.met : 0;
+            pairs = (unsigned char *)realloc(pairs, (size_t)(many + met + 1));
+            rf_again(rf_path[!first], met, pairs + many);
+            stops[turns].first = first, stops[turns].stop = chosen[n] + 1, stops[turns++].from = many;
+            for (int i = 0; i < met; i++, many++) if (pairs[many] < rank[chosen[n]]) pairs[many] = rank[chosen[n]];
+        }
+        free(rank);
+    }
+    int all = good ? rf_choose(pairs, many, PROOF_HARNESS_PAIRS, chosen) : 0;
+    for (int n = 0; n < all && good; n++) {
+        int at = turns - 1;
+        while (stops[at].from > chosen[n]) at--;
+        struct rf_way way = {0};
+        way.first = stops[at].first;
+        way.most = most;
+        way.stop[way.first] = stops[at].stop;
+        way.stop[!way.first] = chosen[n] - stops[at].from + 1;
+        good = rf_try(inputs, steps, found, &kinds, &run, took, &way);
+        tried[1]++;
+    }
+    free(pairs);
+    // One caller after the other again, here and in a new copy. When the application does the same in both, it has nothing left
+    // to start, and the runs above say it all. Otherwise the caller that starts it stops there as well, in a new copy each
+    // time. A copy takes long to make on macOS, so nothing runs in one that goes the way of an earlier one.
+    state = row_name;
+    for (int first = 0; first < 2 && good && !known; first++) {
+        struct rf_way here = {0}, there = {0};
+        here.first = there.first = first;
+        here.run = ++run;
+        char *one = rf_once(inputs, steps, &here), *other = strdup(one);
+        state = rf_state(state, one, &here);
+        good = rf_keep(found, &kinds, one, &here);
+        int before = good ? rf_least(here.passed[first], RF_PATH) : 0;
+        uint64_t *later = (uint64_t *)malloc(((size_t)before + 1) * sizeof *later);
+        memcpy(later, rf_path[first], (size_t)before * sizeof *later);
+        if (good && rf_new(rf_route(rf_route(1, &here, first), &here, !first))) {
+            uint64_t route = rf_route(rf_route(1, &here, first), &here, !first);
+            there.run = ++run;
+            one = rf_afresh(row, &there);
+            if (!there.end && (strcmp(one, other) || rf_route(rf_route(1, &there, first), &there, !first) != route)) {
+                int steps_there = rf_least(there.passed[first], RF_PATH);
+                unsigned char *rank = (unsigned char *)malloc((size_t)steps_there + 1);
+                int room = rf_rank_start(later, before, rf_path[first], steps_there, rank);
+                uint64_t *path = (uint64_t *)malloc(((size_t)steps_there + 1) * sizeof *path), meets = rf_route(4, &there, !first);
+                memcpy(path, rf_path[first], (size_t)steps_there * sizeof *path);
+                int turns_there = rf_choose(rank, steps_there, room, chosen);
+                tried[2] += turns_there;
+                possible[2] += there.passed[first];
+                good = rf_keep(found, &kinds, one, &there);
+                for (int n = 0; n < turns_there && good; n++) {
+                    // The same steps up to here have met the same steps of the other caller in an earlier row.
+                    if (!rf_new(rf_hash(meets, path, ((size_t)chosen[n] + 1) * sizeof *path))) continue;
+                    struct rf_way way = {0};
+                    way.run = ++run;
+                    way.first = first;
+                    way.most = most;
+                    way.stop[first] = chosen[n] + 1;
+                    char *text = rf_afresh(row, &way);
+                    good = rf_keep(found, &kinds, text, &way);
+                }
+                free(rank);
+                free(path);
+            } else good = rf_keep(found, &kinds, one, &there);
+        }
+        free(later);
+        free(other);
+    }
+    if (good) rf_new(state);
+    for (int i = 0; i < 2; i++) free(alone[i]);
+    RF_TELL(rf_runs, false);
+    rf_note();
+    char *reply;
+    size_t size;
+    FILE *out = open_memstream(&reply, &size);
+    fprintf(out, "{\"$threads\":{\"sampled\":true,\"tried\":{\"stops\":[%d,%lld],\"pairs\":[%d,%lld],\"starts\":[%d,%lld]},\"schedules\":[",
+            tried[0], possible[0], tried[1], possible[1], tried[2], possible[2]);
+    for (int i = 0; i < kinds; i++) {
+        fputs(i ? ",{" : "{", out);
+        rf_order(&found[i].way, out);
+        if (found[i].way.end) fprintf(out, ",\"%s\":\"%s\"}", found[i].way.end == 'd' ? "deadlock" : "race", found[i].text);
+        else fprintf(out, ",\"times\":%d,%s}", found[i].times, found[i].text);
+        free(found[i].text);
+    }
+    fputs("]}}", out);
+    fclose(out);
+#if !PROOF_HARNESS_RACELESS
+    memset(&rf_race, 0, sizeof rf_race);
+#endif
+    free(inputs);
+    for (int i = 0; i < 3; i++) free(steps[i]);
+    return reply;
+}
+
+#if PROOF_HARNESS_LIBRARY
+// For a hook that is not written in C.
+char *rf_library_run(const char *row, void *(*make)(char *), char *(*run)(void *, char *), void (*drop)(void *)) {
+    if (!rf_two(row)) return NULL;
+    rf_maker.make = make, rf_maker.run = run, rf_maker.drop = drop;
+    return rf_threads(row);
+}
+
+void rf_library_begin(void) { rf_begin(); }
+void rf_library_end(void) { rf_end(); }
+void rf_library_alone(const char *action) { rf_alone(action); }
+#endif

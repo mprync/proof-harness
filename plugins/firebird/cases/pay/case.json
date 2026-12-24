@@ -1,0 +1,12 @@
+{
+  "covers": "a program that pays from an account in Firebird, which Proof Harness itself does not know",
+  "runs": [
+    {"name": "correct", "command": ["prove", "pay.rf", "--http", "pay.json", "python3", "pay.py"], "expect": {"status": "pass", "rows": 12}},
+    {"name": "the whole balance cannot be paid", "edit": {"pay.py": ["1 AND balance >= {amount};\nCOMMIT", "1 AND balance > {amount};\nCOMMIT"]},
+     "command": ["prove", "pay.rf", "--http", "pay.json", "python3", "pay.py"], "expect": {"status": "fail"}, "because": "balance"},
+    {"name": "a refused payment leaves an entry", "edit": {"pay.py": ["1 AND balance >= {amount};\nUPDATE", "1;\nUPDATE"]},
+     "command": ["prove", "pay.rf", "--http", "pay.json", "python3", "pay.py"], "expect": {"status": "fail"}, "because": "entries"},
+    {"name": "nothing is committed", "edit": {"pay.py": ["COMMIT;", "ROLLBACK;"]},
+     "command": ["prove", "pay.rf", "--http", "pay.json", "python3", "pay.py"], "expect": {"status": "fail"}, "because": "balance"}
+  ]
+}

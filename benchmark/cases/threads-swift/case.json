@@ -1,0 +1,176 @@
+{
+  "covers": "Two callers at once on one Swift class or actor: many runs, each under ThreadSanitizer",
+  "parts": 9,
+  "needs": [
+    "swift"
+  ],
+  "inputs": [
+    "agent/hooks.py",
+    "agent/hook.*.in",
+    "agent/threads.*.in",
+    "benchmark/cases/threads-python/account.rf"
+  ],
+  "runs": [
+    {
+      "name": "correct",
+      "command": [
+        "prove",
+        "../threads-python/account.rf",
+        "--hook",
+        "Account.swift:Account"
+      ],
+      "expect": {
+        "status": "pass",
+        "rows": 72,
+        "coverage": "sampled"
+      }
+    },
+    {
+      "name": "correct actor",
+      "command": [
+        "prove",
+        "../threads-python/account.rf",
+        "--hook",
+        "Ledger.swift:Ledger"
+      ],
+      "expect": {
+        "status": "pass",
+        "rows": 72,
+        "coverage": "sampled"
+      }
+    },
+    {
+      "name": "lost update",
+      "edit": {
+        "Account.swift": [
+          "balance = next\n",
+          "lock.unlock()\n        lock.lock()\n        balance = next\n"
+        ]
+      },
+      "command": [
+        "prove",
+        "../threads-python/account.rf",
+        "--hook",
+        "Account.swift:Account"
+      ],
+      "expect": {
+        "status": "fail"
+      },
+      "because": "\"balance\""
+    },
+    {
+      "name": "double spend",
+      "edit": {
+        "Account.swift": [
+          "balance -= amount",
+          "lock.unlock()\n        lock.lock()\n        balance -= amount"
+        ]
+      },
+      "command": [
+        "prove",
+        "../threads-python/account.rf",
+        "--hook",
+        "Account.swift:Account"
+      ],
+      "expect": {
+        "status": "fail"
+      },
+      "because": "withdraw"
+    },
+    {
+      "name": "double spend in an actor",
+      "edit": {
+        "Ledger.swift": [
+          "func withdraw(amount: Int) throws -> Int {\n        if amount > balance { throw LedgerError.ShortError }\n",
+          "func withdraw(amount: Int) async throws -> Int {\n        if amount > balance { throw LedgerError.ShortError }\n        await Task.yield()\n"
+        ]
+      },
+      "command": [
+        "prove",
+        "../threads-python/account.rf",
+        "--hook",
+        "Ledger.swift:Ledger"
+      ],
+      "expect": {
+        "status": "fail"
+      },
+      "because": "withdraw"
+    },
+    {
+      "name": "torn read",
+      "edit": {
+        "Account.swift": [
+          "return (now, saved)",
+          "lock.unlock()\n        lock.lock()\n        return (now, saved)"
+        ]
+      },
+      "command": [
+        "prove",
+        "../threads-python/account.rf",
+        "--hook",
+        "Account.swift:Account"
+      ],
+      "expect": {
+        "status": "fail"
+      },
+      "because": "totals"
+    },
+    {
+      "name": "unsafe lazy start of what every account uses",
+      "edit": {
+        "Account.swift": [
+          "        other.lock()  // Only one counter.\n        if counter == nil { counter = Counter() }\n        other.unlock()\n",
+          "        if counter == nil { counter = Counter() }\n"
+        ]
+      },
+      "command": [
+        "prove",
+        "../threads-python/account.rf",
+        "--hook",
+        "Account.swift:Account"
+      ],
+      "expect": {
+        "status": "fail"
+      },
+      "because": "for the first time in this process"
+    },
+    {
+      "name": "data race",
+      "edit": {
+        "Account.swift": [
+          "    func deposit() -> Int {\n        lock.lock()\n        defer { lock.unlock() }\n",
+          "    func deposit() -> Int {\n"
+        ]
+      },
+      "command": [
+        "prove",
+        "../threads-python/account.rf",
+        "--hook",
+        "Account.swift:Account"
+      ],
+      "expect": {
+        "status": "fail"
+      },
+      "because": "data race: "
+    },
+    {
+      "name": "deadlock",
+      "edit": {
+        "Account.swift": [
+          "        if counter == nil",
+          "        lock.lock()\n        defer { lock.unlock() }\n        if counter == nil"
+        ]
+      },
+      "command": [
+        "prove",
+        "../threads-python/account.rf",
+        "--hook",
+        "Account.swift:Account"
+      ],
+      "expect": {
+        "status": "fail"
+      },
+      "because": "deadlock: "
+    }
+  ]
+}

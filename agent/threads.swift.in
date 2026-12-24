@@ -1,0 +1,70 @@
+// Two callers at once on one Swift object. threads.c.in runs them, and each keeps its own thread across every `await`.
+import Foundation
+
+@_silgen_name("rf_library_run")
+func proofHarnessLibrary(_ row: UnsafePointer<CChar>, _ make: @convention(c) (UnsafeMutablePointer<CChar>) -> UnsafeMutableRawPointer,
+                       _ run: @convention(c) (UnsafeMutableRawPointer, UnsafeMutablePointer<CChar>) -> UnsafeMutablePointer<CChar>,
+                       _ drop: @convention(c) (UnsafeMutableRawPointer) -> Void) -> UnsafeMutablePointer<CChar>?
+@_silgen_name("rf_library_begin") func proofHarnessBegin()
+@_silgen_name("rf_library_end") func proofHarnessEnd()
+@_silgen_name("rf_library_alone") func proofHarnessAlone(_ action: UnsafePointer<CChar>)
+
+/// Runs a task, and the actors it uses, on the thread that waits for it.
+final class ProofHarnessThread: TaskExecutor, @unchecked Sendable {
+    private let changed = NSCondition()
+    private var jobs: [UnownedJob] = [], ended = false
+
+    func enqueue(_ job: consuming ExecutorJob) {
+        let job = UnownedJob(job)
+        changed.withLock { jobs.append(job) }
+        changed.signal()
+    }
+
+    static func wait(_ body: @escaping () async throws -> String) -> String {
+        let own = ProofHarnessThread(), reply = ProofHarnessOwner("")
+        Task(executorPreference: own) {
+            do { reply.value = try await body() } catch { proofHarnessStop("the application failed outside an action: \(error)") }
+            own.changed.withLock { own.ended = true }
+            own.changed.signal()
+        }
+        while true {
+            own.changed.lock()
+            while own.jobs.isEmpty && !own.ended { own.changed.wait() }
+            let job = own.jobs.isEmpty ? nil : own.jobs.removeFirst()
+            own.changed.unlock()
+            guard let job else { return reply.value }
+            job.runSynchronously(on: own.asUnownedTaskExecutor())
+        }
+    }
+}
+
+/// What the C functions below cannot carry themselves.
+var proofHarnessMake: (String) -> AnyObject = { _ in proofHarnessStop("nothing to make") }
+var proofHarnessRun: (AnyObject, String) -> String = { _, _ in "" }
+
+func proofHarnessTogether<Value>(_ row: [ProofHarnessJSON], _ make: @escaping ([ProofHarnessJSON]) async throws -> Value,
+                               _ step: @escaping ProofHarnessStep<Value>) -> String? {
+    func read(_ text: String) -> ProofHarnessJSON {
+        var parser = ProofHarnessParser(bytes: Array(text.utf8))
+        return parser.value()
+    }
+    proofHarnessMake = { inputs in
+        var made: ProofHarnessOwner<Value>?
+        _ = ProofHarnessThread.wait {
+            made = ProofHarnessOwner(try await make(proofHarnessList(read("[\(inputs.hasSuffix(",") ? String(inputs.dropLast()) : inputs)]"))))
+            return ""
+        }
+        if !(type(of: made!.value as Any) is AnyClass) {
+            proofHarnessStop("each of two callers would have a copy of its own, because \(type(of: made!.value)) is not a class or an actor")
+        }
+        return made!
+    }
+    proofHarnessRun = { owner, steps in
+        ProofHarnessThread.wait { try await proofHarnessSteps(owner as! ProofHarnessOwner<Value>, read(steps), step) }
+    }
+    let reply = proofHarnessLibrary("\(ProofHarnessJSON.list(row))", { Unmanaged.passRetained(proofHarnessMake(String(cString: $0))).toOpaque() },
+                                  { strdup(proofHarnessRun(Unmanaged<AnyObject>.fromOpaque($0).takeUnretainedValue(), String(cString: $1))) },
+                                  { Unmanaged<AnyObject>.fromOpaque($0).release() })
+    defer { free(reply) }
+    return reply.map { String(cString: $0) }
+}

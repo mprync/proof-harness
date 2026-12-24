@@ -1,0 +1,11 @@
+{
+  "covers": "Go code called through a development hook",
+  "needs": ["go"],
+  "folder": "examples/price",
+  "inputs": ["agent/hooks.py", "agent/hook.*.in"],
+  "runs": [
+    {"name": "correct", "command": ["prove", "price.rf", "--hook", "native/shop.go:pricing:total"], "expect": {"status": "pass", "rows": 1001}},
+    {"name": "planted", "edit": {"native/shop.go": ["subtotal + p.fee", "subtotal - p.fee"]},
+     "command": ["prove", "price.rf", "--hook", "native/shop.go:pricing:total"], "expect": {"status": "fail"}, "because": "total"}
+  ]
+}

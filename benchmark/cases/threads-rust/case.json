@@ -1,0 +1,176 @@
+{
+  "covers": "Two callers at once on one Rust object with the stable compiler: many runs, each stopping a caller at a read, write or branch",
+  "parts": 2,
+  "needs": [
+    "rust"
+  ],
+  "inputs": [
+    "agent/hooks.py",
+    "agent/hook.*.in",
+    "agent/threads.*.in",
+    "benchmark/cases/threads-python/account.rf"
+  ],
+  "runs": [
+    {
+      "name": "correct",
+      "command": [
+        "prove",
+        "../threads-python/account.rf",
+        "--hook",
+        "account.rs:Account"
+      ],
+      "expect": {
+        "status": "pass",
+        "rows": 72,
+        "coverage": "sampled"
+      }
+    },
+    {
+      "name": "correct in a package",
+      "command": [
+        "prove",
+        "../threads-python/account.rf",
+        "--hook",
+        "Cargo.toml:Account"
+      ],
+      "expect": {
+        "status": "pass",
+        "rows": 72,
+        "coverage": "sampled"
+      }
+    },
+    {
+      "name": "lost update",
+      "edit": {
+        "account.rs": [
+          "*balance += 1;\n        *balance",
+          "let next = *balance + 1;\n        drop(balance);\n        balance = hold(&self.balance);\n        *balance = next;\n        next"
+        ]
+      },
+      "command": [
+        "prove",
+        "../threads-python/account.rf",
+        "--hook",
+        "account.rs:Account"
+      ],
+      "expect": {
+        "status": "fail"
+      },
+      "because": "\"balance\""
+    },
+    {
+      "name": "double spend",
+      "edit": {
+        "account.rs": [
+          "*balance -= amount;",
+          "drop(balance);\n        balance = hold(&self.balance);\n        *balance -= amount;"
+        ]
+      },
+      "command": [
+        "prove",
+        "../threads-python/account.rf",
+        "--hook",
+        "account.rs:Account"
+      ],
+      "expect": {
+        "status": "fail"
+      },
+      "because": "withdraw"
+    },
+    {
+      "name": "torn read",
+      "edit": {
+        "account.rs": [
+          "let balance = hold(&self.balance);\n        let saved = hold(&self.saved);\n        [*balance, *saved]",
+          "let balance = *hold(&self.balance);\n        [balance, *hold(&self.saved)]"
+        ]
+      },
+      "command": [
+        "prove",
+        "../threads-python/account.rf",
+        "--hook",
+        "account.rs:Account"
+      ],
+      "expect": {
+        "status": "fail"
+      },
+      "because": "totals"
+    },
+    {
+      "name": "unsafe lazy start of what every account uses",
+      "edit": {
+        "account.rs": [
+          "    hold(&COUNTER).get_or_insert_default().clone()\n",
+          "    let found = hold(&COUNTER).clone();\n    found.unwrap_or_else(|| {\n        let made = Arc::default();\n        *hold(&COUNTER) = Some(Arc::clone(&made));\n        made\n    })\n"
+        ]
+      },
+      "command": [
+        "prove",
+        "../threads-python/account.rf",
+        "--hook",
+        "account.rs:Account"
+      ],
+      "expect": {
+        "status": "fail"
+      },
+      "because": "for the first time in this process"
+    },
+    {
+      "name": "two atomic steps instead of one",
+      "edit": {
+        "account.rs": [
+          "counter().fetch_add(1, SeqCst) + 1",
+          "let counter = counter();\n        let next = counter.load(SeqCst) + 1;\n        counter.store(next, SeqCst);\n        next"
+        ]
+      },
+      "command": [
+        "prove",
+        "../threads-python/account.rf",
+        "--hook",
+        "account.rs:Account"
+      ],
+      "expect": {
+        "status": "fail"
+      },
+      "because": "ticket"
+    },
+    {
+      "name": "lost update in a package",
+      "edit": {
+        "account.rs": [
+          "counter().fetch_add(1, SeqCst) + 1",
+          "let counter = counter();\n        let next = counter.load(SeqCst) + 1;\n        counter.store(next, SeqCst);\n        next"
+        ]
+      },
+      "command": [
+        "prove",
+        "../threads-python/account.rf",
+        "--hook",
+        "Cargo.toml:Account"
+      ],
+      "expect": {
+        "status": "fail"
+      },
+      "because": "ticket"
+    },
+    {
+      "name": "deadlock",
+      "edit": {
+        "account.rs": [
+          "counter().fetch_add(1, SeqCst) + 1",
+          "let _saved = hold(&self.saved);\n        let _balance = hold(&self.balance);\n        counter().fetch_add(1, SeqCst) + 1"
+        ]
+      },
+      "command": [
+        "prove",
+        "../threads-python/account.rf",
+        "--hook",
+        "account.rs:Account"
+      ],
+      "expect": {
+        "status": "fail"
+      },
+      "because": "deadlock: "
+    }
+  ]
+}

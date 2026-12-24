@@ -1,0 +1,12 @@
+flow shop
+steps 0..1
+threads 2
+state counts = 0
+do count
+  set counts = counts + 1
+  out count = counts
+do quick
+  set counts = counts + 1
+  out count = counts
+do total
+  out count = counts

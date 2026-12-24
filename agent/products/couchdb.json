@@ -1,0 +1,10 @@
+{
+  "port": 5984,
+  "is": ["GET /", {"/body/couchdb": "Welcome"}],
+  "place": "/{name}",
+  "create": ["PUT /{name}"],
+  "drop": [{"list": "GET /_all_dbs", "do": "DELETE /{item}"}],
+  "posts": "POST /(_find|_explain|_all_docs(/queries)?|_bulk_get|_design/[^/]+/_view/[^/]+(/queries)?)",
+  "wrong": {"/*/error": ".*"},
+  "several": "^POST \\S*_bulk_docs"
+}

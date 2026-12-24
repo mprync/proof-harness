@@ -1,0 +1,196 @@
+{
+  "covers": "Two callers at once on one Java object: many runs, each stopping a caller between two bytecodes",
+  "needs": [
+    "java"
+  ],
+  "inputs": [
+    "agent/hooks.py",
+    "agent/hook.*.in",
+    "agent/threads.*.in",
+    "agent/points*.in",
+    "benchmark/cases/threads-python/account.rf",
+    "benchmark/cases/threads-c/tickets.rf"
+  ],
+  "runs": [
+    {
+      "name": "correct",
+      "command": [
+        "prove",
+        "../threads-python/account.rf",
+        "--hook",
+        "Account.java:Account"
+      ],
+      "expect": {
+        "status": "pass",
+        "rows": 72,
+        "coverage": "sampled"
+      }
+    },
+    {
+      "name": "lost update",
+      "edit": {
+        "Account.java": [
+          "balance = next;",
+          "lock.unlock();\n            lock.lock();\n            balance = next;"
+        ]
+      },
+      "command": [
+        "prove",
+        "../threads-python/account.rf",
+        "--hook",
+        "Account.java:Account"
+      ],
+      "expect": {
+        "status": "fail"
+      },
+      "because": "\"balance\""
+    },
+    {
+      "name": "double spend",
+      "edit": {
+        "Account.java": [
+          "balance -= amount;",
+          "lock.unlock();\n            lock.lock();\n            balance -= amount;"
+        ]
+      },
+      "command": [
+        "prove",
+        "../threads-python/account.rf",
+        "--hook",
+        "Account.java:Account"
+      ],
+      "expect": {
+        "status": "fail"
+      },
+      "because": "withdraw"
+    },
+    {
+      "name": "torn read",
+      "edit": {
+        "Account.java": [
+          "return new int[] {now, saved};",
+          "lock.unlock();\n            lock.lock();\n            return new int[] {now, saved};"
+        ]
+      },
+      "command": [
+        "prove",
+        "../threads-python/account.rf",
+        "--hook",
+        "Account.java:Account"
+      ],
+      "expect": {
+        "status": "fail"
+      },
+      "because": "totals"
+    },
+    {
+      "name": "unsafe lazy start of what every account uses",
+      "edit": {
+        "Account.java": [
+          "synchronized (OTHER) {  // Only one counter.",
+          "{"
+        ]
+      },
+      "command": [
+        "prove",
+        "../threads-python/account.rf",
+        "--hook",
+        "Account.java:Account"
+      ],
+      "expect": {
+        "status": "fail"
+      },
+      "because": "for the first time in this process"
+    },
+    {
+      "name": "two atomic steps instead of one",
+      "edit": {
+        "Account.java": [
+          "return counter.incrementAndGet();",
+          "int next = counter.get() + 1;\n        counter.set(next);\n        return next;"
+        ]
+      },
+      "command": [
+        "prove",
+        "../threads-python/account.rf",
+        "--hook",
+        "Account.java:Account"
+      ],
+      "expect": {
+        "status": "fail"
+      },
+      "because": "ticket"
+    },
+    {
+      "name": "unguarded read and write in one line",
+      "edit": {
+        "Account.java": [
+          "        lock.lock();\n        try {\n            int next = balance + 1;\n            balance = next;\n            return next;\n        } finally {\n            lock.unlock();\n        }",
+          "        return ++balance;"
+        ]
+      },
+      "command": [
+        "prove",
+        "../threads-python/account.rf",
+        "--hook",
+        "Account.java:Account"
+      ],
+      "expect": {
+        "status": "fail"
+      },
+      "because": "\"balance\""
+    },
+    {
+      "name": "deadlock",
+      "edit": {
+        "Account.java": [
+          "            if (counter == null) counter = new AtomicInteger();\n",
+          "            lock.lock();\n            try {\n                if (counter == null) counter = new AtomicInteger();\n            } finally {\n                lock.unlock();\n            }\n"
+        ]
+      },
+      "command": [
+        "prove",
+        "../threads-python/account.rf",
+        "--hook",
+        "Account.java:Account"
+      ],
+      "expect": {
+        "status": "fail"
+      },
+      "because": "deadlock: "
+    },
+    {
+      "name": "correct with names of the JDK",
+      "command": [
+        "prove",
+        "../threads-c/tickets.rf",
+        "--hook",
+        "List.java:List"
+      ],
+      "expect": {
+        "status": "pass",
+        "rows": 9,
+        "coverage": "sampled"
+      }
+    },
+    {
+      "name": "spin lock that two callers can enter",
+      "edit": {
+        "List.java": [
+          "while (!busy.compareAndSet(false, true)) Thread.onSpinWait();",
+          "while (busy.get()) Thread.onSpinWait();\n        busy.set(true);"
+        ]
+      },
+      "command": [
+        "prove",
+        "../threads-c/tickets.rf",
+        "--hook",
+        "List.java:List"
+      ],
+      "expect": {
+        "status": "fail"
+      },
+      "because": "ticket"
+    }
+  ]
+}

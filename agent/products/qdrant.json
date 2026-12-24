@@ -1,0 +1,17 @@
+{
+  "port": 6333,
+  "whole": "may",
+  "is": ["GET /", {"/body/title": "qdrant.*"}],
+  "headers": {"api-key": "{password}"},
+  "drop": [
+    {
+      "list": "GET /collections",
+      "at": "/result/collections",
+      "label": "/name",
+      "do": "DELETE /collections/{item}"
+    }
+  ],
+  "posts": "POST /collections/[^/]+/(facet|points(/(scroll|count|search|query|recommend|discover)(/batch|/groups)?)?)",
+  "wrong": {"/result/status": "\"acknowledged\""},
+  "several": "/batch\\b"
+}

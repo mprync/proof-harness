@@ -1,0 +1,60 @@
+name: CI
+
+# The whole gate needs Docker, two browsers and thirteen toolchains, so people run it before they send a change.
+# CI runs the parts that need Python, Node, Ruby, PHP and Rust only, on both systems.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.14'
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+      - name: Update Rust
+        run: rustup update stable --no-self-update && rustup default stable && rustup component add clippy rustfmt
+      - name: Install as the README says
+        run: |
+          ./install.sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Prove the examples
+        run: |
+          ph prove examples/price/price.rf --call examples/price/shop.py:total
+          ph prove examples/price/fee.rf --call examples/price/shop.py:fee
+          ph prove examples/account/account.rf --call examples/account/account.py:Account
+          ph prove examples/stock/port.json
+          ph prove examples/payments/proof.json
+      - name: Notice a planted bug
+        run: |
+          sed 's/amount >= 2/amount > 2/' examples/price/shop.py > "$RUNNER_TEMP/shop.py"
+          cp examples/price/fee.rf "$RUNNER_TEMP"
+          code=0; ph prove "$RUNNER_TEMP/fee.rf" --call "$RUNNER_TEMP/shop.py:fee" || code=$?
+          test "$code" = 1
+      - name: Run the gate's quick parts
+        run: >
+          ./ph gate --allow-missing
+          --only 'cargo *' --only 'check*' --only 'benchmark.test_gate*'
+          --only account --only stock --only payments --only 'call-*' --only challenge --only quote
+          --only 'test_call.*' --only 'test_checkpoint*' --only 'test_direct*' --only 'test_http*'
+          --only 'test_project*' --only 'test_prove*' --only 'test_rich*' --only 'test_values*'

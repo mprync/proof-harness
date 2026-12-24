@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "global": [],
+  "flows": [{
+    "id": "PAY-REPLACE",
+    "contract": "edit.rf",
+    "worker": ["node", "server.mjs", "{db}"],
+    "scenario": "edit.json",
+    "watch": ["server.mjs"],
+    "dependencies": [],
+    "count": 6,
+    "seed": 42
+  }]
+}

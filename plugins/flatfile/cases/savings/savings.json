@@ -1,0 +1,8 @@
+{
+  "database": {"engine": "flatfile", "env": {"STORE": "{path}"}},
+  "reset": [["set", "amount", "$0"]],
+  "steps": [
+    {"run": ["{app}", "$1"], "take": ["exit"]},
+    {"read": "amount"}
+  ]
+}

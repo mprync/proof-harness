@@ -1,0 +1,3 @@
+flow price
+in subtotal 0..1000
+out total = subtotal + 7

@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "global": [],
+  "flows": [{
+    "id": "NOTE", "contract": "note.rf", "worker": ["python3", "note.py"], "call": {"name": "note"},
+    "dependencies": [], "watch": [], "count": 512, "seed": 42
+  }]
+}

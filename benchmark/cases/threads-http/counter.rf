@@ -1,0 +1,10 @@
+# Two people use one counter at the same time.
+flow counter
+steps 0..1
+threads 2
+state count = 0
+do add
+  set count = count + 1
+  out count = count
+do shown
+  out count = count

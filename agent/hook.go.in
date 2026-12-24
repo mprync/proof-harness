@@ -1,0 +1,678 @@
+// Built only in a temporary Go test overlay. The application owns the factory.
+package PROOF_HARNESS_PACKAGE
+
+import (
+	"bufio"
+	"bytes"
+	"encoding"
+	"encoding/binary"
+	"encoding/json"
+	"fmt"
+	"io"
+	"math"
+	"math/big"
+	"os"
+	"reflect"
+	"strconv"
+	"strings"
+	"testing"
+	"unicode/utf8"
+)
+
+func TestMain(_ *testing.M) {
+	output := os.Stdout
+	os.Stdout = os.Stderr
+	// PROOF_HARNESS_SETUP
+	in := bufio.NewReaderSize(os.Stdin, 65536)
+	if first, err := in.Peek(1); err == nil && first[0] == '[' {
+		_proofHarnessValues(in, output, func(_row []json.RawMessage) any {
+			PROOF_HARNESS_ROW
+		})
+		return
+	}
+	_proofHarnessServe(in, output, func(row []int64) []int64 {
+		return _proofHarnessResult(PROOF_HARNESS_CALL)
+	})
+}
+
+// PROOF_HARNESS_HELPERS
+
+// Each line is a batch of rows. An application error is an observation, not a crash.
+func _proofHarnessValues(in *bufio.Reader, out io.Writer, observe func([]json.RawMessage) any) {
+	for {
+		line, err := in.ReadBytes('\n')
+		if err == io.EOF && len(line) == 0 {
+			return
+		} else if err != nil {
+			panic(err)
+		}
+		var rows [][]json.RawMessage
+		if err := json.Unmarshal(line, &rows); err != nil {
+			panic(err)
+		}
+		replies := make([]any, len(rows))
+		for i, row := range rows {
+			replies[i] = observe(row)
+		}
+		reply, err := _proofHarnessJSON(replies)
+		if err != nil {
+			panic(err)
+		}
+		if n, err := out.Write(reply); err != nil || n != len(reply) {
+			panic("Incomplete Proof Harness write")
+		}
+	}
+}
+
+func _proofHarnessJSON(value any) ([]byte, error) {
+	var text bytes.Buffer
+	encoder := json.NewEncoder(&text)
+	encoder.SetEscapeHTML(false)
+	err := encoder.Encode(value)
+	return text.Bytes(), err
+}
+
+func _proofHarnessCall(target reflect.Value, step _proofHarnessAction) any {
+	kind := target.Type()
+	if kind.NumIn() != len(step.row) || kind.IsVariadic() {
+		panic("Proof Harness inputs do not match the function")
+	}
+	inputs := make([]reflect.Value, len(step.row))
+	for i, cell := range step.row {
+		inputs[i] = _proofHarnessInput(cell, kind.In(i))
+	}
+	if step.begin != nil {
+		step.begin()
+	}
+	results, failure := _proofHarnessInvoke(target, inputs)
+	if step.end != nil {
+		step.end()
+	}
+	if failure != nil {
+		return failure
+	}
+	return _proofHarnessReturned(results)
+}
+
+func _proofHarnessReturned(results []reflect.Value) any {
+	if len(results) == 1 {
+		return map[string]any{"$return": _proofHarnessShown(results[0])}
+	}
+	values := make([]any, len(results))
+	for i, result := range results {
+		values[i] = _proofHarnessShown(result)
+	}
+	return map[string]any{"$return": values}
+}
+
+type _proofHarnessAction struct {
+	name       string
+	row        []json.RawMessage
+	begin, end func() // Around the application's own call when another caller runs beside it.
+}
+
+// Makes an object, and what calls it.
+type _proofHarnessMaker func([]json.RawMessage) (any, func(_proofHarnessAction) any)
+
+// Two callers at once, in a build that has them.
+var _proofHarnessTogether func([]json.RawMessage, int, bool, _proofHarnessMaker) any
+
+// Each sequence has its own object.
+func _proofHarnessSequence(row []json.RawMessage, width int, closes bool, maker _proofHarnessMaker) any {
+	if _proofHarnessTogether != nil && len(row) == width+2 {
+		return _proofHarnessTogether(row, width, closes, maker)
+	}
+	if len(row) != width+1 {
+		panic("Proof Harness inputs do not match the caller")
+	}
+	steps := _proofHarnessSteps(row[width])
+	owner, call := maker(row[:width])
+	replies := make([]any, len(steps))
+	for i, step := range steps {
+		replies[i] = call(step)
+	}
+	if closes {
+		_proofHarnessClose(owner)
+	}
+	return replies
+}
+
+func _proofHarnessSteps(cell json.RawMessage) []_proofHarnessAction {
+	var steps [][]json.RawMessage
+	if json.Unmarshal(cell, &steps) != nil {
+		panic("Proof Harness inputs do not match the caller")
+	}
+	actions := make([]_proofHarnessAction, len(steps))
+	for i, step := range steps {
+		var name string
+		if len(step) == 0 || json.Unmarshal(step[0], &name) != nil {
+			panic("Invalid Proof Harness action")
+		}
+		actions[i] = _proofHarnessAction{name: fmt.Sprintf("%s/%d", name, len(step)-1), row: step[1:]}
+	}
+	return actions
+}
+
+type _proofHarnessMembers map[string]func() any
+
+// Match a step's result by name. A plain value stands for a single observation.
+func _proofHarnessStep(step _proofHarnessAction, members _proofHarnessMembers, method any) any {
+	reply := _proofHarnessCall(reflect.ValueOf(method), step)
+	answer := reply.(map[string]any)["$return"]
+	text, one := answer.(json.RawMessage)
+	list, _ := answer.([]any)
+	if _, raised := reply.(map[string]any)["$raised"]; raised || len(list) > 0 || answer != nil && !one && list == nil ||
+		one && (len(members) == 1 || text[0] == '{' || text[0] == '[') {
+		return reply
+	}
+	if step.begin != nil && len(members) > 0 {
+		panic(step.name + " does not return what it shows, and another caller may change that before it is read. Return it")
+	}
+	seen := map[string]any{}
+	for name, member := range members {
+		if member == nil {
+			panic("Proof Harness found no field or method named " + name)
+		}
+		value := reflect.ValueOf(member())
+		if value.Kind() == reflect.Func {
+			var failure map[string]any
+			var results []reflect.Value
+			if value.Type().NumIn() == 0 {
+				results, failure = _proofHarnessInvoke(value, nil)
+			}
+			if failure != nil || len(results) != 1 {
+				panic(fmt.Sprintf("Proof Harness could not read %s: %v", name, failure))
+			}
+			value = results[0]
+		}
+		seen[name] = nil
+		if value.IsValid() {
+			seen[name] = _proofHarnessShown(value)
+		}
+	}
+	return seen
+}
+
+func _proofHarnessRead[T any](cell json.RawMessage) (value T) {
+	reflect.ValueOf(&value).Elem().Set(_proofHarnessInput(cell, reflect.TypeFor[T]()))
+	return
+}
+
+func _proofHarnessInput(cell json.RawMessage, kind reflect.Type) reflect.Value {
+	input := reflect.New(kind)
+	reader := json.NewDecoder(bytes.NewReader(cell))
+	reader.DisallowUnknownFields()
+	if err := reader.Decode(input.Interface()); err != nil {
+		panic(fmt.Sprintf("Proof Harness cannot pass %s as %s: %v", cell, kind, err))
+	}
+	if !_proofHarnessHolds(cell, kind) {
+		panic(fmt.Sprintf("Proof Harness cannot pass %s as %s without changing it", cell, kind))
+	}
+	return input.Elem()
+}
+
+// A whole number must survive. Only a fraction may become the nearest float.
+func _proofHarnessExact(cell json.RawMessage, bits int) bool {
+	number, ok := new(big.Rat).SetString(string(cell))
+	if !ok || !number.IsInt() {
+		return true
+	}
+	float, _ := strconv.ParseFloat(string(cell), bits)
+	return !math.IsInf(float, 0) && new(big.Rat).SetFloat64(float).Cmp(number) == 0
+}
+
+// The JSON reader leaves a zero in place of null, drops spare items and rounds. Refuse what it would change.
+func _proofHarnessHolds(cell json.RawMessage, kind reflect.Type) bool {
+	null := string(cell) == "null"
+	if kind == reflect.TypeFor[json.Number]() {
+		return !null && cell[0] != '"'
+	}
+	if _, custom := reflect.New(kind).Interface().(json.Unmarshaler); custom {
+		if !null {
+			return true
+		}
+		value := reflect.New(kind)
+		if json.Unmarshal(cell, value.Interface()) != nil {
+			return false
+		}
+		text, err := json.Marshal(value.Interface())
+		return err == nil && string(text) == "null"
+	}
+	var fields map[string]json.RawMessage
+	var items []json.RawMessage
+	switch kind.Kind() {
+	case reflect.Interface: // The reader makes every number a float64.
+		if json.Unmarshal(cell, &fields) != nil && json.Unmarshal(cell, &items) != nil {
+			return _proofHarnessExact(cell, 64)
+		}
+		for _, item := range fields {
+			items = append(items, item)
+		}
+		for _, item := range items {
+			if !_proofHarnessHolds(item, kind) {
+				return false
+			}
+		}
+	case reflect.Pointer:
+		return null || _proofHarnessHolds(cell, kind.Elem())
+	case reflect.Slice, reflect.Array:
+		if null || json.Unmarshal(cell, &items) != nil {
+			return kind.Kind() == reflect.Slice // Bytes are written as text.
+		}
+		if kind.Kind() == reflect.Array && len(items) != kind.Len() {
+			return false
+		}
+		for _, item := range items {
+			if !_proofHarnessHolds(item, kind.Elem()) {
+				return false
+			}
+		}
+	case reflect.Map:
+		if null || json.Unmarshal(cell, &fields) != nil {
+			return true
+		}
+		value := reflect.New(kind)
+		if json.Unmarshal(cell, value.Interface()) != nil || value.Elem().Len() != len(fields) {
+			return false
+		}
+		for _, item := range fields {
+			if !_proofHarnessHolds(item, kind.Elem()) {
+				return false
+			}
+		}
+	case reflect.Struct:
+		if null {
+			return false
+		}
+		if json.Unmarshal(cell, &fields) != nil {
+			return true
+		}
+		for _, field := range reflect.VisibleFields(kind) {
+			name, _, _ := strings.Cut(field.Tag.Get("json"), ",")
+			if name == "" {
+				name = field.Name
+			}
+			matches := 0
+			for key, item := range fields {
+				if field.IsExported() && !field.Anonymous && strings.EqualFold(key, name) {
+					matches++
+					if matches > 1 || !_proofHarnessHolds(item, field.Type) {
+						return false
+					}
+				}
+			}
+		}
+	case reflect.Float32, reflect.Float64:
+		return !null && _proofHarnessExact(cell, kind.Bits())
+	default:
+		return !null
+	}
+	return true
+}
+
+// Only the application's own call can raise. Describing its result cannot.
+func _proofHarnessInvoke(target reflect.Value, inputs []reflect.Value) (results []reflect.Value, raised map[string]any) {
+	defer func() {
+		if failure := recover(); failure != nil {
+			raised = map[string]any{"$raised": "panic", "message": fmt.Sprint(failure)}
+		}
+	}()
+	results = target.Call(inputs)
+	if n := len(results); n > 0 && results[n-1].Type() == reflect.TypeOf((*error)(nil)).Elem() {
+		if failure, ok := results[n-1].Interface().(error); ok && failure != nil {
+			// A plain error has no type of its own, so its text is its name.
+			kind := reflect.TypeOf(failure)
+			for kind.Kind() == reflect.Pointer {
+				kind = kind.Elem()
+			}
+			name := kind.Name()
+			if kind.PkgPath() == "errors" || kind.PkgPath() == "fmt" || name == "" {
+				name = failure.Error()
+			}
+			return nil, map[string]any{"$raised": name, "message": failure.Error()}
+		}
+		results = results[:n-1]
+	}
+	return results, nil
+}
+
+// A value with no exact JSON form. A cycle spoils the whole result, anything else only its own place.
+type _proofHarnessUnsupported struct {
+	reason string
+	whole  bool
+}
+
+func _proofHarnessShown(result reflect.Value) any {
+	var text bytes.Buffer
+	_proofHarnessWrite(&text, result, 0)
+	return json.RawMessage(text.Bytes())
+}
+
+func _proofHarnessText(out *bytes.Buffer, kind reflect.Type, text string) {
+	if !utf8.ValidString(text) {
+		panic(_proofHarnessUnsupported{kind.String() + ": text that is not UTF-8", false})
+	}
+	quoted, _ := _proofHarnessJSON(text)
+	out.Write(bytes.TrimSpace(quoted))
+}
+
+// The names and options of encoding/json, which rounds floats, repairs broken text and drops what it cannot name.
+func _proofHarnessWrite(out *bytes.Buffer, value reflect.Value, depth int) {
+	start := out.Len()
+	defer func() {
+		if failure := recover(); failure != nil {
+			unsupported, ours := failure.(_proofHarnessUnsupported)
+			if !ours || unsupported.whole && depth > 0 {
+				panic(failure)
+			}
+			out.Truncate(start)
+			text, _ := _proofHarnessJSON(map[string]string{"$unsupported": strings.ToValidUTF8(unsupported.reason, "?")})
+			out.Write(bytes.TrimSpace(text))
+		}
+	}()
+	if !value.IsValid() || (value.Kind() == reflect.Pointer || value.Kind() == reflect.Interface) && value.IsNil() {
+		out.WriteString("null")
+		return
+	}
+	kind := value.Type()
+	refuse := func(reason string, about ...any) {
+		panic(_proofHarnessUnsupported{kind.String() + ": " + fmt.Sprintf(reason, about...), false})
+	}
+	if depth > 64 {
+		panic(_proofHarnessUnsupported{kind.String() + ": nested too deeply", true})
+	}
+	if value.Kind() == reflect.Interface {
+		_proofHarnessWrite(out, value.Elem(), depth+1)
+		return
+	}
+	if kind == reflect.TypeFor[json.Number]() {
+		if text := value.String(); text == "" || text[0] != '-' && (text[0] < '0' || text[0] > '9') || !json.Valid([]byte(text)) {
+			refuse("%q is not a number", text)
+		}
+		out.WriteString(value.String())
+		return
+	}
+	// A copy also reaches a writer declared on the pointer.
+	held := reflect.New(kind)
+	held.Elem().Set(value)
+	switch own := held.Interface().(type) {
+	case json.Marshaler:
+		text, err := json.Marshal(own)
+		if err != nil || !utf8.Valid(text) {
+			refuse("its own MarshalJSON gives no valid JSON: %v", err)
+		}
+		_proofHarnessOwn(text)
+		out.Write(text)
+		return
+	case encoding.TextMarshaler:
+		text, err := own.MarshalText()
+		if err != nil {
+			refuse("%v", err)
+		}
+		_proofHarnessText(out, kind, string(text))
+		return
+	}
+	switch value.Kind() {
+	case reflect.Pointer:
+		_proofHarnessWrite(out, value.Elem(), depth+1)
+	case reflect.Bool:
+		fmt.Fprint(out, value.Bool())
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		fmt.Fprint(out, value.Int())
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
+		fmt.Fprint(out, value.Uint())
+	case reflect.Float32, reflect.Float64:
+		number := value.Float()
+		if math.IsNaN(number) || math.IsInf(number, 0) {
+			refuse("%v", number)
+		}
+		digits := -1 // The shortest text that reads back as this float.
+		if number == math.Trunc(number) {
+			digits = 0 // A whole number digit by digit.
+		}
+		out.WriteString(strconv.FormatFloat(number, 'f', digits, kind.Bits()))
+	case reflect.String:
+		_proofHarnessText(out, kind, value.String())
+	case reflect.Slice, reflect.Array:
+		if value.Kind() == reflect.Slice && (value.IsNil() || kind.Elem().Kind() == reflect.Uint8) {
+			text, err := _proofHarnessJSON(value.Interface()) // Bytes are written as text.
+			if err != nil {
+				refuse("%v", err)
+			}
+			out.Write(bytes.TrimSpace(text))
+			return
+		}
+		for i := range value.Len() {
+			out.WriteByte("[,"[min(i, 1)])
+			_proofHarnessWrite(out, value.Index(i), depth+1)
+		}
+		out.WriteString("[]"[min(value.Len(), 1):])
+	case reflect.Map:
+		if value.IsNil() {
+			out.WriteString("null")
+			return
+		}
+		fields := _proofHarnessFields{refuse: refuse}
+		for _, key := range value.MapKeys() {
+			var name bytes.Buffer
+			_proofHarnessWrite(&name, key, depth+1)
+			if text := name.String(); text[0] != '"' {
+				if text[0] == '{' || text[0] == '[' || text == "null" {
+					refuse("a key that is not text or a number")
+				}
+				name.Reset()
+				name.WriteString(strconv.Quote(text))
+			}
+			fields.add(name.String(), value.MapIndex(key), 0)
+		}
+		fields.write(out, depth)
+	case reflect.Struct:
+		fields := _proofHarnessFields{refuse: refuse}
+		fields.collect(value, 0)
+		fields.write(out, depth)
+	default:
+		refuse("not a value")
+	}
+}
+
+type _proofHarnessField struct {
+	name  string // As JSON text.
+	value reflect.Value
+	level int
+	quote bool
+}
+
+type _proofHarnessFields struct {
+	list   []_proofHarnessField
+	refuse func(string, ...any)
+}
+
+func (fields *_proofHarnessFields) add(name string, value reflect.Value, level int) *_proofHarnessField {
+	for _, field := range fields.list {
+		if field.name == name {
+			if field.level < level {
+				return &_proofHarnessField{} // Go reads the outer field too.
+			}
+			fields.refuse("two fields or keys named %s", name)
+		}
+	}
+	fields.list = append(fields.list, _proofHarnessField{name: name, value: value, level: level})
+	return &fields.list[len(fields.list)-1]
+}
+
+func (fields *_proofHarnessFields) collect(value reflect.Value, level int) {
+	type embedded struct{ value reflect.Value }
+	var inner []embedded
+	kind := value.Type()
+	for i := range kind.NumField() {
+		field, item := kind.Field(i), value.Field(i)
+		name, options, _ := strings.Cut(field.Tag.Get("json"), ",")
+		if name == "-" && options == "" {
+			continue
+		}
+		base := field.Type
+		if base.Kind() == reflect.Pointer {
+			base = base.Elem()
+		}
+		if field.Anonymous && name == "" && base.Kind() == reflect.Struct && (field.IsExported() || field.Type == base) {
+			if item.Kind() == reflect.Pointer {
+				if item.IsNil() {
+					continue
+				}
+				item = item.Elem()
+			}
+			inner = append(inner, embedded{item})
+			continue
+		}
+		if !field.IsExported() {
+			fields.refuse("the field %s is not exported. Export it, tag it json:\"-\" or add MarshalJSON", field.Name)
+		}
+		if name == "" {
+			name = field.Name
+		}
+		omit := "," + options + ","
+		empty := item.IsZero() || (item.Kind() == reflect.Slice || item.Kind() == reflect.Map) && item.Len() == 0
+		if strings.Contains(omit, ",omitempty,") && empty && item.Kind() != reflect.Struct && item.Kind() != reflect.Array ||
+			strings.Contains(omit, ",omitzero,") && _proofHarnessZero(item) {
+			continue
+		}
+		var quoted bytes.Buffer
+		_proofHarnessText(&quoted, kind, name)
+		fields.add(quoted.String(), item, level).quote = strings.Contains(omit, ",string,")
+	}
+	for _, item := range inner {
+		fields.collect(item.value, level+1)
+	}
+}
+
+// The application's own object must not read as one of the caller's markers.
+func _proofHarnessMarker(name string, value []byte) {
+	if (name == "$decimal" || name == "$text" || name == "$unsupported") && len(value) > 0 && value[0] == '"' {
+		panic(_proofHarnessUnsupported{"object: the key " + name, false})
+	}
+}
+
+func _proofHarnessOwn(text []byte) {
+	var fields map[string]json.RawMessage
+	var items []json.RawMessage
+	if json.Unmarshal(text, &fields) != nil && json.Unmarshal(text, &items) != nil {
+		return
+	}
+	for name, item := range fields {
+		if len(fields) == 1 {
+			_proofHarnessMarker(name, item)
+		}
+		items = append(items, item)
+	}
+	for _, item := range items {
+		_proofHarnessOwn(item)
+	}
+}
+
+func _proofHarnessZero(value reflect.Value) bool {
+	if own, ok := value.Interface().(interface{ IsZero() bool }); ok && (value.Kind() != reflect.Pointer || !value.IsNil()) {
+		return own.IsZero()
+	}
+	return value.IsZero()
+}
+
+func (fields *_proofHarnessFields) write(out *bytes.Buffer, depth int) {
+	out.WriteByte('{')
+	for i, field := range fields.list {
+		if i > 0 {
+			out.WriteByte(',')
+		}
+		out.WriteString(field.name + ":")
+		start := out.Len()
+		_proofHarnessWrite(out, field.value, depth+1)
+		if text := out.String()[start:]; field.quote && text != "null" && text[0] != '{' {
+			out.Truncate(start)
+			_proofHarnessText(out, field.value.Type(), text)
+		}
+		if len(fields.list) == 1 {
+			_proofHarnessMarker(strings.Trim(field.name, `"`), out.Bytes()[start:])
+		}
+	}
+	out.WriteByte('}')
+}
+
+func _proofHarnessClose(owner any) {
+	if c, ok := owner.(io.Closer); ok {
+		if err := c.Close(); err != nil {
+			panic(err)
+		}
+	}
+}
+
+func _proofHarnessResult(value any, errors ...error) []int64 {
+	if len(errors) > 1 || (len(errors) == 1 && errors[0] != nil) {
+		panic("Proof Harness application call failed")
+	}
+	switch result := value.(type) {
+	case int:
+		return []int64{int64(result)}
+	case int64:
+		return []int64{result}
+	case []int64:
+		if len(result) == 1 {
+			panic("Proof Harness expects a number, not a list of one")
+		}
+		return result
+	default:
+		panic("Proof Harness expects int, int64 or []int64 observations")
+	}
+}
+
+func _proofHarnessServe(in io.Reader, out io.Writer, observe func([]int64) []int64) {
+	order := binary.LittleEndian
+	header := make([]byte, 24)
+	var request, reply []byte
+	var outputs uint32
+	for {
+		if _, err := io.ReadFull(in, header); err == io.EOF {
+			return
+		} else if err != nil {
+			panic(err)
+		}
+		count := order.Uint32(header[4:])
+		ni, no := order.Uint32(header[8:]), order.Uint32(header[12:])
+		if string(header[:4]) != "RFI1" || count > 65536 || ni != PROOF_HARNESS_WIDTH ||
+			no == 0 || no > 256 || (outputs != 0 && no != outputs) {
+			panic("Invalid Proof Harness request")
+		}
+		outputs = no
+		inputSize, outputSize := count*(ni+1)*8, 24+count*(no+1)*8
+		if uint32(len(request)) < inputSize {
+			request = make([]byte, inputSize)
+		}
+		if uint32(len(reply)) < outputSize {
+			reply = make([]byte, outputSize)
+		}
+		if _, err := io.ReadFull(in, request[:inputSize]); err != nil {
+			panic(err)
+		}
+		copy(reply, header)
+		copy(reply, "RFO1")
+		src, dst := 0, 24
+		row := make([]int64, ni)
+		for n := uint32(0); n < count; n++ {
+			copy(reply[dst:dst+8], request[src:src+8])
+			src, dst = src+8, dst+8
+			for i := range row {
+				row[i] = int64(order.Uint64(request[src:]))
+				src += 8
+			}
+			result := observe(row)
+			if len(result) != int(no) {
+				panic("Wrong Proof Harness observation count")
+			}
+			for _, value := range result {
+				order.PutUint64(reply[dst:], uint64(value))
+				dst += 8
+			}
+		}
+		if n, err := out.Write(reply[:dst]); err != nil || n != dst {
+			panic("Incomplete Proof Harness write")
+		}
+	}
+}

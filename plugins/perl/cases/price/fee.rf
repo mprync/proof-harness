@@ -1,0 +1,10 @@
+# A shipping fee, exact to the cent. Standard orders of 2.00 or more ship free.
+flow fee
+in tier "standard" "express" ""
+in amount 0.00..2.50
+in gift bool
+fails tier == "" "ValueError"
+let free = tier == "standard" && amount >= 2.00
+out label = if(free, "Free", "Paid")
+out fee = if(free, 0, round(amount * 0.125, 2)) + if(gift, 0.50, 0)
+out insured bool = tier == "express"

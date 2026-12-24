@@ -1,0 +1,20 @@
+{
+  "covers": "Answers that depend on the row before or on the number of calls, in direct calls and in a reused server",
+  "needs": ["python", "node"],
+  "runs": [
+    {"name": "Python", "command": ["prove", "square.rf", "--call", "app.py:square"], "expect": {"status": "pass", "pairs": {"every": 1}}},
+    {"name": "Python, wrong when one row follows another", "env": {"FAULT": "pair"}, "command": ["prove", "square.rf", "--call", "app.py:square"], "expect": {"status": "error"}, "because": ["depends on earlier inputs", "the last with {\"a\":4,\"b\":5}"]},
+    {"name": "Python, wrong after 137 calls", "env": {"FAULT": "late"}, "command": ["prove", "square.rf", "--call", "app.py:square"], "expect": {"status": "error"}, "because": "after 137 earlier calls"},
+    {"name": "Node", "command": ["prove", "square.rf", "--call", "app.mjs:square"], "expect": {"status": "pass", "pairs": {"every": 1}}},
+    {"name": "Node, wrong when one row follows another", "env": {"FAULT": "pair"}, "command": ["prove", "square.rf", "--call", "app.mjs:square"], "expect": {"status": "error"}, "because": ["depends on earlier inputs", "the last with {\"a\":4,\"b\":5}"]},
+    {"name": "Node, wrong after 137 calls", "env": {"FAULT": "late"}, "command": ["prove", "square.rf", "--call", "app.mjs:square"], "expect": {"status": "error"}, "because": "after 137 earlier calls"},
+    {"name": "slow, wrong where one copy takes over from another", "env": {"FAULT": "edge"}, "command": ["prove", "square.rf", "--call", "app.py:square"], "expect": {"status": "error"}, "because": ["depends on earlier inputs", "the last with {\"a\":6,\"b\":3}"]},
+    {"name": "wrong when a row follows itself", "env": {"FAULT": "itself"}, "command": ["prove", "square.rf", "--call", "app.py:square"], "expect": {"status": "error"}, "because": "depends on earlier inputs"},
+    {"name": "a larger domain", "command": ["prove", "large.json"], "expect": {"status": "pass", "pairs": {"sampled": 1, "every": 1}}},
+    {"name": "a larger domain, one pair", "env": {"FAULT": "pair"}, "command": ["prove", "large.json"], "expect": {"status": "error"}, "because": "depends on earlier inputs"},
+    {"name": "more calls", "command": ["prove", "longer.json"], "expect": {"status": "pass"}},
+    {"name": "wrong after 1,499 calls", "env": {"FAULT": "very late"}, "command": ["prove", "longer.json"], "expect": {"status": "error"}, "because": "after 1499 earlier calls"},
+    {"name": "a reused server", "command": ["prove", "web.json"], "expect": {"status": "pass", "pairs": {"sampled": 1}}},
+    {"name": "a reused server, wrong after 137 calls", "env": {"FAULT": "late"}, "command": ["prove", "web-longer.json"], "expect": {"status": "error"}, "because": "after 137 earlier calls"}
+  ]
+}

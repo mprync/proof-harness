@@ -1,0 +1,3 @@
+# A library that is loaded into other programs cannot hold the C library itself.
+[target.'cfg(target_env = "musl")']
+rustflags = ["-C", "target-feature=-crt-static"]

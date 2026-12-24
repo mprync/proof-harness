@@ -1,0 +1,15 @@
+{
+  "covers": "Two callers at once of an HTTP application in Ruby: sampled runs that stop between its own steps",
+  "needs": ["python", "ruby"],
+  "inputs": ["agent/callers.py", "agent/inside.py", "agent/adopt/watch", "plugins/http", "benchmark/cases/threads-http/counter.rf", "benchmark/cases/threads-http/counter.json"],
+  "runs": [
+    {"name": "threads that ask nobody", "command": ["prove", "../threads-http/counter.rf", "--http", "../threads-http/counter.json", "ruby", "counter.rb"],
+     "expect": {"status": "pass", "rows": 9, "coverage": "sampled"}},
+    {"name": "a change of microseconds is lost", "edit": {"counter.rb": ["@lock.synchronize do", "self.then do"]},
+     "command": ["prove", "../threads-http/counter.rf", "--http", "../threads-http/counter.json", "ruby", "counter.rb"],
+     "expect": {"status": "fail"}, "because": "stops at counter.rb"},
+    {"name": "two first requests each make a counter", "edit": {"counter.rb": ["STARTING.synchronize do # Two first requests must not make two.", "self.then do"]},
+     "command": ["prove", "../threads-http/counter.rf", "--http", "../threads-http/counter.json", "ruby", "counter.rb"],
+     "expect": {"status": "fail"}, "because": "in a new application"}
+  ]
+}

@@ -1,0 +1,53 @@
+import java.lang.classfile.Attributes;
+import java.lang.classfile.ClassFile;
+import java.lang.classfile.ClassModel;
+import java.lang.classfile.ClassTransform;
+import java.lang.classfile.CodeBuilder;
+import java.lang.classfile.CodeElement;
+import java.lang.classfile.CodeTransform;
+import java.lang.classfile.instruction.ArrayLoadInstruction;
+import java.lang.classfile.instruction.ArrayStoreInstruction;
+import java.lang.classfile.instruction.FieldInstruction;
+import java.lang.classfile.instruction.InvokeDynamicInstruction;
+import java.lang.classfile.instruction.InvokeInstruction;
+import java.lang.classfile.instruction.LineNumber;
+import java.lang.classfile.instruction.MonitorInstruction;
+import java.lang.constant.ClassDesc;
+import java.lang.constant.ConstantDescs;
+import java.lang.constant.MethodTypeDesc;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.regex.Pattern;
+import java.util.stream.Stream;
+
+/** For JDK 24 and later. */
+final class Points {
+    private static final Pattern OURS = Pattern.compile("module-info|\\bProofHarness\\b|\\bproof_harness\\b.Threads\\b");
+
+    /** Give every step of each application class in a folder a point where its caller can be stopped. */
+    public static void main(String[] args) throws Exception {
+        Path folder = Path.of(args[0]);
+        try (Stream<Path> all = Files.walk(folder)) {
+            for (Path file : (Iterable<Path>) all.filter(p -> p.toString().endsWith(".class"))::iterator)
+                if (!OURS.matcher(folder.relativize(file).toString()).find()) Files.write(file, points(Files.readAllBytes(file)));
+        }
+    }
+
+    static byte[] points(byte[] original) {
+        ClassFile file = ClassFile.of();
+        ClassModel type = file.parse(original);
+        String source = type.findAttribute(Attributes.sourceFile()).map(a -> a.sourceFile().stringValue()).orElse("?");
+        int[] count = {0};
+        return file.transformClass(type, ClassTransform.transformingMethodBodies(CodeTransform.ofStateful(() -> new CodeTransform() {
+            private int line;
+            @Override public void accept(CodeBuilder code, CodeElement next) {
+                if (next instanceof LineNumber number) line = number.line();
+                if (next instanceof FieldInstruction || next instanceof InvokeInstruction || next instanceof InvokeDynamicInstruction
+                        || next instanceof ArrayLoadInstruction || next instanceof ArrayStoreInstruction || next instanceof MonitorInstruction)
+                    code.ldc((line == 0 ? source : source + ":" + line) + "#" + count[0]++)
+                        .invokestatic(ClassDesc.of("proof_harness.Threads"), "point", MethodTypeDesc.of(ConstantDescs.CD_void, ConstantDescs.CD_String));
+                code.with(next);
+            }
+        })));
+    }
+}

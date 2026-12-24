@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "global": [],
+  "shared": {"checkpoint": true, "dependencies": [], "count": 100, "seed": 1},
+  "flows": [
+    {"id": "fee", "contract": "price/fee.rf", "worker": ["python3", "price/shop.py"], "watch": [], "call": {"name": "fee"}},
+    {"id": "stock", "contract": "stock/stock.rf", "worker": ["python3", "stock/service.py"], "watch": [], "call": {"name": "Inventory", "new": ["$0"], "take": [["reserve", "A", "$1"], "available", ["reserve", "A", "$1"], "available", ["reserve", "A", 102], "available", [{"by": "$2", "methods": [null, "cancel", "ship"]}, "A"], [{"by": "$2", "methods": [null, "cancel", "ship"]}, "A"], "shipped", {"sum": "holds"}, "available", "revision"]}},
+    {"id": "stock-node", "contract": "stock/stock.rf", "worker": ["node", "stock/js/inventory.mjs"], "watch": [], "call": {"name": "Inventory", "new": ["$0"], "take": [["reserve", "A", "$1"], "available", ["reserve", "A", "$1"], "available", ["reserve", "A", 102], "available", [{"by": "$2", "methods": [null, "cancel", "ship"]}, "A"], [{"by": "$2", "methods": [null, "cancel", "ship"]}, "A"], "shipped", {"sum": "holds"}, "available", "revision"]}},
+    {"id": "payments", "contract": "payments/edit.rf", "worker": ["node", "payments/server.mjs", "{db}"], "watch": ["payments/server.mjs"], "scenario": "payments/edit.json"}
+  ]
+}

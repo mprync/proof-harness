@@ -1,0 +1,27 @@
+{
+  "covers": "PostgreSQL: a private database for each run, exact values, commits and every order of two requests",
+  "needs": ["python", "docker:postgres:18-alpine"],
+  "folder": "benchmark/apps/bank",
+  "inputs": ["agent/databases.py", "agent/db_postgres.py", "agent/together.py"],
+  "runs": [
+    {"name": "correct", "command": ["prove", "proof.json"], "expect": {"status": "pass", "rows": 16, "coverage": "exhaustive"}},
+    {"name": "a write that no step reads is not told", "edit": {
+        "withdraw.json": ["balance decimal(12, 2) NOT NULL)\"]", "balance decimal(12, 2) NOT NULL)\", \"CREATE TABLE log (id int)\"]"],
+        "bank.py": ["    db.execute(\"COMMIT\")", "    db.execute(\"INSERT INTO log VALUES (1)\")\n    db.execute(\"COMMIT\")"], "withdraw.rf": ["100.00..100.01", "100.01..100.01"]},
+     "command": ["prove", "proof.json"], "expect": {"status": "pass", "notes": {"BANK-WITHDRAW": ["the application changed what no step reads: log"]}}},
+    {"name": "every order is claimed though a trigger runs", "edit": {"withdraw.json": ["balance decimal(12, 2) NOT NULL)\"]", "balance decimal(12, 2) NOT NULL)\", \"CREATE TABLE log (id int)\", \"CREATE FUNCTION noted() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN INSERT INTO log VALUES (1); RETURN NEW; END $$\", \"CREATE TRIGGER noted AFTER UPDATE ON account FOR EACH ROW EXECUTE FUNCTION noted()\"]"]},
+     "command": ["prove", "proof.json"], "expect": {"status": "pass", "coverage": "sampled"}},
+    {"name": "every order is claimed though a type runs code that reads a table", "edit": {"withdraw.json": ["balance decimal(12, 2) NOT NULL)\"]", "balance decimal(12, 2) NOT NULL)\", \"CREATE TABLE log (id int)\", \"CREATE FUNCTION fits(a int) RETURNS boolean LANGUAGE plpgsql IMMUTABLE AS $$ BEGIN RETURN (SELECT count(*) FROM log) >= 0; END $$\", \"CREATE DOMAIN small AS int CHECK (fits(VALUE))\"]"], "bank.py": ["    db.execute(\"COMMIT\")", "    db.execute(\"SELECT 1::small\")\n    db.execute(\"COMMIT\")"]},
+     "command": ["prove", "proof.json"], "expect": {"status": "pass", "coverage": "sampled"}},
+    {"name": "every order is claimed though a statement reads one table to change another", "edit": {"withdraw.json": ["balance decimal(12, 2) NOT NULL)\"]", "balance decimal(12, 2) NOT NULL)\", \"CREATE TABLE log (id int)\"]"], "bank.py": ["    db.execute(\"COMMIT\")", "    db.execute(\"INSERT INTO log SELECT id FROM account\")\n    db.execute(\"COMMIT\")"]},
+     "command": ["prove", "proof.json"], "expect": {"status": "pass", "coverage": "sampled"}},
+    {"name": "a withdrawal is lost", "edit": {"bank.py": ["\" FOR UPDATE\")", "\"\")"], "withdraw.rf": ["100.00..100.01", "100.01..100.01"]},
+     "command": ["prove", "proof.json"], "expect": {"status": "fail"}, "because": "balance"},
+    {"name": "never committed", "edit": {"bank.py": ["\"COMMIT\"", "\"ROLLBACK\""], "withdraw.rf": ["100.00..100.01", "100.01..100.01"]},
+     "command": ["prove", "proof.json"], "expect": {"status": "fail"}, "because": "balance"},
+    {"name": "a cent is lost", "edit": {"bank.py": ["[balance - amount]", "[round(balance - amount, 1)]"], "withdraw.rf": ["100.00..100.01", "100.01..100.01"]},
+     "command": ["prove", "proof.json"], "expect": {"status": "fail"}, "because": "balance"},
+    {"name": "a name is damaged", "edit": {"bank.py": ["SET balance = ?", "SET owner = 'Zoe', balance = ?"], "withdraw.rf": ["100.00..100.01", "100.01..100.01"]},
+     "command": ["prove", "proof.json"], "expect": {"status": "fail"}, "because": "owner"}
+  ]
+}

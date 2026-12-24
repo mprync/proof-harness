@@ -1,0 +1,9 @@
+{
+  "services": {"rates": {"env": "RATES_URL", "replies": [
+    {"on": "POST /rates/EUR", "json": {"rate": "$1"}, "headers": {"X-Fee": "$2"}, "drop": "$3"}
+  ]}},
+  "steps": [
+    {"run": ["{app}", "$0"], "take": [""]},
+    {"service": "rates", "take": ["count", "/0/json/amount"]}
+  ]
+}

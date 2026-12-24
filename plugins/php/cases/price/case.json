@@ -1,0 +1,11 @@
+{
+  "covers": "PHP functions called directly, with whole numbers, money, listed values and errors",
+  "runs": [
+    {"name": "total", "command": ["prove", "price.rf", "--call", "shop.php:Shop:total"], "expect": {"status": "pass", "rows": 1001}},
+    {"name": "fee", "command": ["prove", "fee.rf", "--call", "fees.php:Fees:fee"], "expect": {"status": "pass", "rows": 1506}},
+    {"name": "one too many", "edit": {"shop.php": ["subtotal + 7", "subtotal + 8"]},
+     "command": ["prove", "price.rf", "--call", "shop.php:Shop:total"], "expect": {"status": "fail"}, "because": "total"},
+    {"name": "half a cent up", "edit": {"fees.php": ["$rest === 500 && $cents % 2", "$rest === 500"]},
+     "command": ["prove", "fee.rf", "--call", "fees.php:Fees:fee"], "expect": {"status": "fail"}, "because": "fee"}
+  ]
+}

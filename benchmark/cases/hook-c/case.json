@@ -1,0 +1,11 @@
+{
+  "covers": "C code called through a development hook",
+  "needs": ["c"],
+  "folder": "examples/postage",
+  "inputs": ["agent/hooks.py", "agent/hook.*.in"],
+  "runs": [
+    {"name": "correct", "command": ["prove", "postage.rf", "--hook", "postage.c:postage"], "expect": {"status": "pass", "rows": 600}},
+    {"name": "planted", "edit": {"postage.c": ["mills % 10 > 5 ||", "mills % 10 >= 5 ||"]},
+     "command": ["prove", "postage.rf", "--hook", "postage.c:postage"], "expect": {"status": "fail"}, "because": "price"}
+  ]
+}

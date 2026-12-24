@@ -1,0 +1,16 @@
+{
+  "covers": "Every sequence of calls on one object, with a receipt that nobody can predict",
+  "needs": ["python"],
+  "folder": "examples/account",
+  "runs": [
+    {"name": "correct", "command": ["prove", "account.rf", "--call", "account.py:Account"], "expect": {"status": "pass"}},
+    {"name": "the third withdrawal is free", "edit": {"account.py": ["        self.balance -= amount", "        self.balance -= amount if len(self.entries) < 3 else 0"]},
+     "command": ["prove", "account.rf", "--call", "account.py:Account"], "expect": {"status": "fail"}, "because": "withdraw.balance"},
+    {"name": "the refusal still pays", "edit": {"account.py": ["            raise ValueError(\"not enough money\")", "            self.balance -= amount\n            raise ValueError(\"not enough money\")"]},
+     "command": ["prove", "account.rf", "--call", "account.py:Account"], "expect": {"status": "fail"}, "because": "balance"},
+    {"name": "a short receipt", "edit": {"account.py": ["hex[:8]", "hex[:7]"]},
+     "command": ["prove", "account.rf", "--call", "account.py:Account"], "expect": {"status": "fail"}, "because": "receipt_length"},
+    {"name": "history in the wrong order", "edit": {"account.py": ["join(self.entries)", "join(sorted(self.entries))"]},
+     "command": ["prove", "account.rf", "--call", "account.py:Account"], "expect": {"status": "fail"}, "because": "history.history"}
+  ]
+}

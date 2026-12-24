@@ -1,0 +1,13 @@
+{
+  "covers": "Text and collections: every short list of words and every short separator",
+  "needs": ["python"],
+  "runs": [
+    {"name": "correct", "command": ["prove", "tags.rf", "--call", "tags.py:tags"], "expect": {"status": "pass", "rows": 936}},
+    {"name": "repeats stay", "edit": {"tags.py": ["sorted({word.strip().lower() for word in words if word.strip()})", "sorted([word.strip().lower() for word in words if word.strip()])"]},
+     "command": ["prove", "tags.rf", "--call", "tags.py:tags"], "expect": {"status": "fail"}, "because": "count"},
+    {"name": "no order", "edit": {"tags.py": ["sorted({word.strip().lower() for word in words if word.strip()})", "list(dict.fromkeys(word.strip().lower() for word in words if word.strip()))"]},
+     "command": ["prove", "tags.rf", "--call", "tags.py:tags"], "expect": {"status": "fail"}, "because": "line"},
+    {"name": "counts bytes", "edit": {"tags.py": ["max(map(len, kept), default=0)", "max((len(word.encode()) for word in kept), default=0)"]},
+     "command": ["prove", "tags.rf", "--call", "tags.py:tags"], "expect": {"status": "fail"}, "because": "longest"}
+  ]
+}

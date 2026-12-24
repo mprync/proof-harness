@@ -1,0 +1,6 @@
+flow pair
+in a -30..55
+in b -5..33
+out low = min(a, b)
+out high = max(a, b)
+out total = a + b

@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "global": ["Cargo.lock"],
+  "flows": [{
+    "id": "PRICE", "contract": "price.rf",
+    "dependencies": ["build.py", "Cargo.toml", "main.rs"], "watch": [],
+    "build": ["python3", "-B", "build.py", "Cargo.toml", "--bin", "price"],
+    "worker": ["target/price.exe"], "protocol": "jsonl",
+    "count": 64, "seed": 42
+  }]
+}

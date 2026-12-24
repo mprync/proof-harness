@@ -1,0 +1,7 @@
+{
+  "browser": {"name": "$0", "size": "$1"},
+  "steps": [
+    {"browser": "open", "path": "/"},
+    {"browser": "look", "as": "receipt"}
+  ]
+}

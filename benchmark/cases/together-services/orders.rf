@@ -1,0 +1,8 @@
+# A customer presses Pay twice. The card is charged once, however the two requests meet.
+flow settle
+in paid 0..1
+see first_status int
+see second_status int
+check once = first_status + second_status == if(paid == 1, 818, 609)
+out charges = 1 - paid
+out paid_after = 1

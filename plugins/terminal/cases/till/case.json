@@ -1,0 +1,14 @@
+{
+  "covers": "a till on a full screen that a person works with keys",
+  "runs": [
+    {"name": "correct", "command": ["prove", "till.rf", "--http", "till.json", "python3", "till.py"], "expect": {"status": "pass", "rows": 15}},
+    {"name": "forgets the twentieth at exactly 100", "edit": {"till.py": ["cents >= 100", "cents > 100"]},
+     "command": ["prove", "till.rf", "--http", "till.json", "python3", "till.py"], "expect": {"status": "fail"}, "because": "two_due"},
+    {"name": "leaves what the last customer owed", "edit": {"till.py": ["window.move(3, 0)\n        window.clrtoeol()", "window.move(3, 0)"]},
+     "command": ["prove", "till.rf", "--http", "till.json", "python3", "till.py"], "expect": {"status": "fail"}, "because": "two_due"},
+    {"name": "counts one customer only", "edit": {"till.py": ["sold += due(cents)", "sold = due(cents)"]},
+     "command": ["prove", "till.rf", "--http", "till.json", "python3", "till.py"], "expect": {"status": "fail"}, "because": "sold"},
+    {"name": "ends well on a day without a sale", "edit": {"till.py": ["0 if sold else 4", "0"]},
+     "command": ["prove", "till.rf", "--http", "till.json", "python3", "till.py"], "expect": {"status": "fail"}, "because": "exit"}
+  ]
+}

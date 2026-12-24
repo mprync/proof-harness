@@ -1,0 +1,9 @@
+{
+  "services": {"rates": {"kind": "line", "env": "RATES", "replies": [
+    {"on": "LINE /RATE", "text": "$1", "drop": "$2"}
+  ]}},
+  "steps": [
+    {"run": ["{app}", "$0"], "take": [""]},
+    {"service": "rates", "take": ["count", "/0/text"]}
+  ]
+}

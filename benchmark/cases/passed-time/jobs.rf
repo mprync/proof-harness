@@ -1,0 +1,5 @@
+flow job
+in passed 1798..1801
+
+out before bool = false
+out after  bool = passed >= 1800

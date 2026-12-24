@@ -1,0 +1,6 @@
+{
+  "step": {"kind": "file", "files": {"note.txt": "Ångström 70.10"}, "steps": [
+    {"do": {"file": "note.txt"}, "take": "text", "value": "Ångström 70.10"},
+    {"do": {"file": "none.txt"}, "take": "text", "value": null}
+  ]}
+}

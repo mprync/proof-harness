@@ -1,0 +1,18 @@
+{
+  "covers": "The clock of a program that env, a script or a shell starts on macOS, and of a direct PHP call",
+  "needs": ["python", "php", "macos"],
+  "inputs": ["plugins/php"],
+  "runs": [
+    {"name": "a script that names env", "command": ["prove", "day.rf", "--http", "steps.json", "./day"],
+     "expect": {"status": "pass", "rows": 3}},
+    {"name": "a plain line for the shell", "command": ["prove", "day.rf", "--http", "steps.json", "sh", "-c", "env python3 '{project}/day.py'"],
+     "expect": {"status": "pass", "rows": 3}},
+    {"name": "a PHP function", "command": ["prove", "proof.json"], "expect": {"status": "pass", "rows": 3}},
+    {"name": "the script is an hour ahead", "edit": {"day": ["time.localtime()", "time.localtime(time.time() + 3600)"]},
+     "command": ["prove", "day.rf", "--http", "steps.json", "./day"], "expect": {"status": "fail"}, "because": "text"},
+    {"name": "the function is an hour ahead", "edit": {"day.php": ["date('j')", "date('j', time() + 3600)"]},
+     "command": ["prove", "proof.json"], "expect": {"status": "fail"}, "because": "result"},
+    {"name": "the shell does more than start it", "command": ["prove", "day.rf", "--http", "steps.json", "sh", "-c", "python3 '{project}/day.py'; true"],
+     "expect": {"status": "error"}, "because": "protected by macOS"}
+  ]
+}

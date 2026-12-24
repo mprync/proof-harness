@@ -1,0 +1,22 @@
+{
+  "covers": "The clock and the timers of a Go program",
+  "needs": ["go"],
+  "inputs": ["agent/services.py", "plugins/http"],
+  "build": ["go", "build", "-tags", "netgo", "-o", "reminders", "reminders.go"],
+  "runs": [
+    {"name": "correct", "command": ["prove", "reminder.rf", "--http", "steps.json", "./reminders"],
+     "expect": {"status": "pass", "rows": 4}},
+    {"name": "an hour ahead", "edit": {"reminders.go": ["time.Now().UTC()", "time.Now().UTC().Add(time.Hour)"]},
+     "command": ["prove", "reminder.rf", "--http", "steps.json", "./reminders"],
+     "expect": {"status": "fail"}, "because": "today"},
+    {"name": "a minute too late", "edit": {"reminders.go": ["30 * time.Minute", "31 * time.Minute"]},
+     "command": ["prove", "reminder.rf", "--http", "steps.json", "./reminders"],
+     "expect": {"status": "error"}, "because": "no step observed POST /send"},
+    {"name": "a minute too early", "edit": {"reminders.go": ["30 * time.Minute", "29 * time.Minute"]},
+     "command": ["prove", "reminder.rf", "--http", "steps.json", "./reminders"],
+     "expect": {"status": "fail"}, "because": "early"},
+    {"name": "sent twice", "env": {"FAULT": "20m"},
+     "command": ["prove", "reminder.rf", "--http", "steps.json", "./reminders"],
+     "expect": {"status": "error"}, "because": "no step observed POST /send"}
+  ]
+}

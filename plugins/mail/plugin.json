@@ -1,0 +1,15 @@
+{
+  "name": "mail",
+  "version": "1.0.0",
+  "contract": 1,
+  "run": ["node", "mail.js"],
+  "parts": {
+    "service": {
+      "kinds": ["smtp"],
+      "status": {"usual": 250, "least": 200, "most": 599, "unexpected": 550},
+      "can": ["text", "drop"]
+    },
+    "step": {"kinds": ["mail"], "needs": ["url"], "take": ["/code"], "can": ["exact"]},
+    "database": {"engines": ["maildir"], "fields": ["folder"]}
+  }
+}

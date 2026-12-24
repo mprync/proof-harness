@@ -1,0 +1,13 @@
+[package]
+name = "proof-harness-time"
+version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+edition.workspace = true
+
+[lib]
+doctest = false
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "shared": {"count": 100, "seed": 1, "dependencies": [], "watch": ["app.py"]},
+  "flows": [
+    {"id": "square", "contract": "square.rf", "worker": ["python3", "app.py"], "call": {"name": "square"}, "calls": 5000}
+  ],
+  "global": []
+}

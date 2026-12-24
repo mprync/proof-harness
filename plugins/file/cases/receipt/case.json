@@ -1,0 +1,8 @@
+{
+  "covers": "a program that writes a receipt",
+  "runs": [
+    {"name": "correct", "command": ["prove", "receipt.rf", "--http", "receipt.json", "python3", "pay.py"], "expect": {"status": "pass", "rows": 201}},
+    {"name": "one too many on a large payment", "edit": {"pay.py": ["{\"cents\": cents}", "{\"cents\": cents + (cents > 199)}"]},
+     "command": ["prove", "receipt.rf", "--http", "receipt.json", "python3", "pay.py"], "expect": {"status": "fail"}, "because": "receipt"}
+  ]
+}

@@ -1,0 +1,10 @@
+{
+  "covers": "two buyers at the same moment, in every order that can show a difference",
+  "runs": [
+    {"name": "correct", "command": ["prove", "tickets.rf", "--http", "tickets.json", "python3", "shop.py"], "expect": {"status": "pass", "rows": 8}},
+    {"name": "read, change and write", "edit": {"shop.py": ["cas tickets 0 0 {len(text)} {int(unique)}", "set tickets 0 0 {len(text)}"], "tickets.rf": ["9..10", "9..9"]},
+     "command": ["prove", "tickets.rf", "--http", "tickets.json", "python3", "shop.py"], "expect": {"status": "fail"}, "because": "left_after"},
+    {"name": "flags that no reader expects", "edit": {"shop.py": ["cas tickets 0 0", "cas tickets 7 0"], "tickets.rf": ["9..10", "9..9"]},
+     "command": ["prove", "tickets.rf", "--http", "tickets.json", "python3", "shop.py"], "expect": {"status": "fail"}, "because": "flags"}
+  ]
+}

@@ -1,0 +1,5 @@
+flow parcel
+in grams 0..1999
+in express bool
+out band = if(grams > 500, "heavy", "light")
+out price = grams * 2 + if(express, 7, 3)

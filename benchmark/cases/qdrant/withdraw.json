@@ -1,0 +1,19 @@
+{
+  "reuse": true,
+  "database": {
+    "server": "$ENV:PROOF_HARNESS_SERVER",
+    "engine": "qdrant",
+    "schema": [["PUT /collections/{name}", {"vectors": {"size": 1, "distance": "Dot"}}]],
+    "env": {"URL": "{url}", "NAME": "{name}"}
+  },
+  "reset": [
+    ["PUT /collections/{name}/points?wait=true", {"points": [{"id": 1, "vector": [1], "payload": {"balance": "$0", "changes": ""}}]}]
+  ],
+  "steps": [
+    {"together": [
+      [{"http": "POST /withdraw", "json": {"amount": "$1"}, "take": ["status"]}],
+      [{"http": "POST /withdraw", "json": {"amount": "$2"}, "take": ["status"]}]
+    ]},
+    {"read": "GET /collections/{name}/points/1", "take": ["/result/payload/balance"]}
+  ]
+}

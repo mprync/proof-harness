@@ -1,0 +1,442 @@
+// Included beside ProofHarness.cs when a rule lets two callers use one object at once.
+#if PROOF_HARNESS
+#nullable enable
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Diagnostics.Tracing;
+using System.IO;
+using System.IO.Pipes;
+using System.Linq;
+using System.Reflection.Metadata;
+using System.Reflection.Metadata.Ecma335;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
+using Microsoft.Win32.SafeHandles;
+
+/// <summary>One of two callers. Each may stop before any read, write or call of the application's own code.</summary>
+internal sealed class ProofHarnessCaller(char name, JsonElement steps)
+{
+    private const int Part = 1024, Known = 64 * Part;  // How many steps of a caller can be stopped at.
+    private static readonly AsyncLocal<ProofHarnessCaller?> s_current = new();  // It follows a caller across every await.
+    private static readonly Random s_chance = new(1);
+    private static readonly long s_begun = Stopwatch.GetTimestamp();
+    private static int s_limit = PROOF_HARNESS_STUCK, s_arrived;
+
+    private readonly List<long> _times = [];  // When each call began and ended.
+    private ProofHarnessCaller _other = null!;
+    private int _stop;  // Stop at this step of its own, or never when 0.
+    private bool _second;
+    private long _wait;
+    private string _replies = "";
+    private (int Method, int Offset)? _stopped;
+    private (int Method, int Offset) _place;
+    private readonly long[]?[] _path = new long[Known / Part][];  // The steps, in the order in which they came.
+    private int _most, _met;  // The steps that the other caller may take meanwhile, and how many it had taken at the end of that.
+    private int _passed;
+    private Thread _own = null!;
+    private volatile Thread? _thread;  // The one that took the last step.
+    private volatile bool _inside, _awaits, _hops, _resting, _rested, _ended;
+
+    /// <summary>Called before every step of the application, which is named by its method and place in the original code.</summary>
+    public static void Point(int method, int offset)
+    {
+        if (s_current.Value is { _inside: true } own) own.Step((method, offset));
+    }
+
+    /// <summary>Around the application's own call.</summary>
+    public static void Begin()
+    {
+        if (s_current.Value is not { } own) return;
+        if (own._times.Count == 0) own.Gate();
+        else own.Step(default);
+        own.Mark();
+        own._awaits = false;
+        own._inside = true;
+    }
+
+    /// <summary>The call returned, and what is left of it goes on wherever a thread is free.</summary>
+    public static void Await(object? value)
+    {
+        if (s_current.Value is { } own) own._awaits = value is Task or ValueTask || value?.GetType().Name == "ValueTask`1";
+    }
+
+    public static void End()
+    {
+        if (s_current.Value is not { } own) return;
+        own._inside = false;
+        own.Mark();
+    }
+
+    /// <summary>Another caller may change the object before anything is read from it.</summary>
+    public static void Alone(string action)
+    {
+        if (s_current.Value is not null) throw new InvalidOperationException($"With two callers at once, {action} must return what it shows");
+    }
+
+    private static long Now() => (long)Stopwatch.GetElapsedTime(s_begun).TotalNanoseconds;
+
+    private void Gate()
+    {
+        Interlocked.Increment(ref s_arrived);
+        while (Volatile.Read(ref s_arrived) < 2) Thread.SpinWait(1);
+        while (_second && !_other._rested && !_other._ended) Thread.SpinWait(1);
+        for (long both = Now(); Now() - both < _wait;) { }
+    }
+
+    private void Mark()
+    {
+        Interlocked.MemoryBarrier();  // What came before is visible to the other caller.
+        long now;
+        do now = Now(); while (_times.Count > 0 && now <= _times[^1]);
+        _times.Add(now);
+        Interlocked.MemoryBarrier();
+    }
+
+    private void Step((int Method, int Offset) place)
+    {
+        _place = place;
+        Thread thread = Thread.CurrentThread;
+        _hops |= thread != _own;
+        _thread = thread;
+        int count = Interlocked.Increment(ref _passed);  // A caller that waits for two tasks at once is on two threads.
+        if (count <= Known)
+        {
+            ref long[]? part = ref _path[(count - 1) / Part];
+            if (Volatile.Read(ref part) is null) Interlocked.CompareExchange(ref part, new long[Part], null);
+            part![(count - 1) % Part] = (long)place.Method << 32 | (uint)place.Offset;
+        }
+        if (count != _stop) return;
+        _stopped = place;
+        // Let the other caller go on until it ended or waits for something. One that asks the same again and again waits too.
+        bool before = !_other._resting;
+        _resting = _rested = true;
+        long since = Now();
+        int from = Volatile.Read(ref _other._passed);
+        for (int seen = -1; !_other._ended && !(before && _other._resting);)
+        {
+            int now = Volatile.Read(ref _other._passed);
+            if (now != seen) since = Now();
+            seen = now;
+            long quiet = Now() - since;
+            if (now - from > _most || quiet > 100_000_000 || (quiet > 100_000 && quiet > _other.Patience(thread))) break;
+        }
+        _met = Math.Min(Volatile.Read(ref _other._passed), from + _most);
+        _resting = false;
+    }
+
+    /// <summary>For how many nanoseconds this caller must be quiet until it surely waits for the one that asks.</summary>
+    private long Patience(Thread asks)
+    {
+        if (!Rests(_own) || _thread is not { } last || (!last.IsThreadPoolThread && !Rests(last))) return long.MaxValue;
+        // What it awaits goes on in the thread pool. A clock or a socket can bring it back there too, and nothing says so.
+        if (_awaits && (Timer.ActiveCount > 0 || s_sockets)) return long.MaxValue;
+        ThreadPool.GetMaxThreads(out int all, out _);
+        ThreadPool.GetAvailableThreads(out int free, out _);
+        bool busy = ThreadPool.PendingWorkItemCount > 0 || all - free > (asks.IsThreadPoolThread ? 1 : 0);
+        return !busy ? 100_000 : Rests(last) ? 10_000_000 : long.MaxValue;
+    }
+
+    private static bool Rests(Thread thread) => (thread.ThreadState & System.Threading.ThreadState.WaitSleepJoin) != 0;
+
+    private static volatile bool s_sockets;
+
+    /// <summary>The steps so far. When two threads took turns, only their number at each place says something.</summary>
+    private long[] Route(bool sorted)
+    {
+        long[] path = [.. _path.TakeWhile(part => part is not null).SelectMany(part => part!).Take(_passed)];
+        if (sorted) Array.Sort(path);
+        return path;
+    }
+
+    private void Run(object owner, Func<object, JsonElement, string> run)
+    {
+        s_current.Value = this;
+        _own = _thread = Thread.CurrentThread;
+        _replies = run(owner, steps);
+        if (_times.Count == 0) Gate();
+        _ended = true;
+    }
+
+    private long Took => _times.Count == 0 ? 0 : _times[^1] - _times[0];
+
+    private string Stuck()
+    {
+        string where = _passed > 0 ? Name(_place) : "";
+        return name + (_ended ? " ended" : where == "" ? " does not end" : $" does not end after {where}");
+    }
+
+    /// <summary>A capital when a call began and a small letter when it ended. A beginning comes first when the clock cannot tell.</summary>
+    private static string History(ProofHarnessCaller[] callers) => string.Concat(callers.SelectMany((caller, i) =>
+        caller._times.Select((time, n) => (Order: 2 * time + n % 2, Letter: "AaBb"[2 * i + n % 2]))).OrderBy(e => e.Order).Select(e => e.Letter));
+
+    private static string Order(Way way, ProofHarnessCaller[] callers)
+    {
+        if (way.Late is { } late) return $"run {way.Run}: {(late < 0 ? 'A' : 'B')} {Math.Abs(late)} ns after {(late < 0 ? 'B' : 'A')}";
+        string[] stops = [.. new[] { callers[way.First], callers[1 - way.First] }.Where(c => c._stopped is not null)
+            .Select(c => $"{c.Called} stops at {(c._stopped is { Method: 0 } ? "the edge of a call" : Name(c._stopped!.Value))}")];
+        return $"run {way.Run}: {(stops.Length > 0 ? string.Join(", ", stops) : "AB"[way.First] + " first")}";
+    }
+
+    private char Called => name;
+
+    private static MetadataReader? s_symbols;
+
+    /// <summary>"FILE:LINE" of a step, from the symbols of the code as it was built.</summary>
+    private static string Name((int Method, int Offset) place)
+    {
+        if (place.Method == 0) return "";
+        s_symbols ??= MetadataReaderProvider.FromPortablePdbStream(File.OpenRead(
+            Path.ChangeExtension(typeof(ProofHarness).Assembly.Location, ".pdb"))).GetMetadataReader();
+        MethodDebugInformation method = s_symbols.GetMethodDebugInformation(MetadataTokens.MethodDebugInformationHandle(place.Method));
+        SequencePoint near = method.GetSequencePoints().LastOrDefault(point => point.Offset <= place.Offset && !point.IsHidden);
+        return near.Document.IsNil ? "the compiler's own code"
+            : $"{Path.GetFileName(s_symbols.GetString(s_symbols.GetDocument(near.Document).Name))}:{near.StartLine}";
+    }
+
+    /// <summary>How the callers meet in one run: B starts this long after A, or each stops at a step of its own, or never when 0.</summary>
+    private sealed record Way(int Run, int First, int Stop = 0, int Other = 0, int Most = 10_000, long? Late = null);
+
+    /// <summary>What came of one run: its outcome or why it broke off, and the steps of each caller.</summary>
+    private sealed record Came(string Order, string Outcome, bool Broken, long[][] Paths)
+    {
+        public int Met { get; init; }  // How many steps the second caller took while the first one stopped.
+        public long[] Took { get; init; } = [0, 0];
+
+        /// <summary>What the application did and answered, which shows the state that it was in.</summary>
+        public string State { get; init; } = "";
+        public bool Hops { get; init; }  // Whether a caller went on on another thread, which can come sooner or later than its own next step.
+    }
+
+    private sealed record Application(Func<object> Make, Func<object, JsonElement, string> Run, Action<object> Close, JsonElement A, JsonElement B, JsonElement After);
+
+    /// <summary>Run both sequences beside each other once, on a new object.</summary>
+    private static Came Once(Application application, Way way)
+    {
+        object owner = application.Make();
+        ProofHarnessCaller[] callers = [new('A', application.A), new('B', application.B)];
+        (callers[0]._other, callers[1]._other) = (callers[1], callers[0]);
+        s_arrived = 0;
+        for (int i = 0; i < 2; i++)
+        {
+            callers[i]._stop = i == way.First ? way.Stop : way.Other;
+            callers[i]._most = way.Most;
+            callers[i]._second = way.Late is null && i != way.First;
+            callers[i]._wait = (way.Late ?? 0) * (i == 0 ? -1 : 1);
+        }
+        // A deadlock lasts for ever, so nothing may wait for these threads.
+        Thread[] threads = [.. callers.Select(caller => new Thread(() => caller.Run(owner, application.Run)) { IsBackground = true })];
+        foreach (Thread thread in threads) thread.Start();
+        long since = Now();
+        string broken = threads.All(thread => thread.Join((int)Math.Max(1, s_limit - (Now() - since) / 1_000_000))) ? ""
+            : $"{callers[0].Stuck()}, {callers[1].Stuck()}";
+        string last = "", order = Order(way, callers);
+        var reader = new Thread(() => last = application.Run(owner, application.After)) { IsBackground = true };
+        if (broken == "")
+        {
+            reader.Start();
+            if (!reader.Join(s_limit)) broken = "the reads after both callers do not end";
+        }
+        if (broken != "")
+        {
+            s_limit = 1000;  // A second one is no surprise.
+            return new(order, $"\"deadlock\":\"{broken}\"", true, []);
+        }
+        application.Close(owner);
+        if (!s_sockets)
+        {
+            string[] events = [.. EventSource.GetSources().Select(source => source.Name)];  // The first socket adds one, if events are on.
+            s_sockets = events.Length == 0 || events.Contains("System.Net.Sockets");
+        }
+        string outcome = $"\"history\":\"{History(callers)}\",\"replies\":[{callers[0]._replies},{callers[1]._replies}],\"after\":{last}";
+        return new(order, outcome, false, [.. callers.Select(caller => caller.Route(false))])
+        {
+            Met = Math.Min(callers[way.First]._met, Known),
+            Took = [.. callers.Select(caller => caller.Took)],
+            State = $"{outcome} {string.Join(" then ", callers.Select(caller => Key(caller.Route(caller._hops))))}",
+            Hops = callers.Any(caller => caller._hops),
+        };
+    }
+
+    private static readonly Queue<Process> s_ready = new();
+
+    /// <summary>What the application keeps in static fields, it starts once. A new process has everything still to start.</summary>
+    private static Came Afresh(JsonElement row, Way way)
+    {
+        // A process takes long to begin, so the next ones do that now. They wait for a row, and end when this one does.
+        while (s_ready.Count < 4)
+            s_ready.Enqueue(Process.Start(new ProcessStartInfo(Environment.ProcessPath!, Environment.GetCommandLineArgs())
+            { RedirectStandardInput = true, RedirectStandardOutput = true })!);
+        using Process copy = s_ready.Dequeue();
+        using (FileStream input = Pipe(copy.StandardInput.BaseStream, FileAccess.Write))
+            input.Write(Encoding.UTF8.GetBytes($"[[{row.GetRawText().Trim()[1..^1]},{JsonSerializer.Serialize(way)}]]\n"));
+        copy.StandardInput.Close();
+        using var output = new StreamReader(Pipe(copy.StandardOutput.BaseStream, FileAccess.Read));
+        string reply = output.ReadToEnd();
+        copy.WaitForExit();
+        if (copy.ExitCode != 0 || reply == "")
+            throw new InvalidOperationException("The application ended the process when it was called for the first time in it");
+        Came came = JsonSerializer.Deserialize<Came[]>(reply)![0];
+        return came with { Order = came.Order + ", for the first time in this process" };
+    }
+
+    /// <summary>The same pipe without .NET's sockets, whose use by the application must stay visible.</summary>
+    private static FileStream Pipe(Stream stream, FileAccess access) =>
+        new(new SafeFileHandle(((PipeStream)stream).SafePipeHandle.DangerousGetHandle(), false), access, 1);
+
+    private static readonly HashSet<string> s_met = [];
+
+    private static string Key(ReadOnlySpan<long> path) => Convert.ToHexString(SHA256.HashData(MemoryMarshal.AsBytes(path)));
+
+    /// <summary>
+    /// Which steps, or pairs of steps, get a turn: all of the lowest rank first. A rank that has more than there is room for is
+    /// spread evenly, with chances that every run of the proof repeats.
+    /// </summary>
+    private static List<int> Choose(List<int> ranks, int room)
+    {
+        var chance = new Random(1);
+        var chosen = new List<int>();
+        for (int rank = 0; rank < 4; rank++)
+        {
+            int[] same = [.. Enumerable.Range(0, ranks.Count).Where(i => ranks[i] == rank)];
+            int turns = Math.Min(same.Length, room - chosen.Count);
+            for (long n = 0; n < turns; n++) chosen.Add(same[chance.Next((int)(n * same.Length / turns), (int)((n + 1) * same.Length / turns))]);
+        }
+        return chosen;
+    }
+
+    /// <summary>How many earlier steps were at the place of each one, up to 3: a loop comes to the same places again and again.</summary>
+    private static List<int> Again(IEnumerable<long> path)
+    {
+        var seen = new Dictionary<long, int>();
+        return [.. path.Select(place => Math.Min(seen[place] = seen.GetValueOrDefault(place, -1) + 1, 3))];
+    }
+
+    /// <summary>
+    /// Rank the steps of a first time: those at places that no later time comes to, then everything between the first and the
+    /// last step that differs, then the rest. Few of the rest have a turn, because a process takes long to begin.
+    /// </summary>
+    private static List<int> Starts(long[] later, long[] path)
+    {
+        int from = path.AsSpan().CommonPrefixLength(later), to = 0;
+        while (to < Math.Min(later.Length, path.Length) - from && path[^(1 + to)] == later[^(1 + to)]) to++;
+        var seen = new HashSet<long>(later);
+        List<int> ranks = [.. path.Select((place, i) => seen.Add(place) ? 0 : i >= from && i < path.Length - to ? 1 : 2)];
+        return Choose(ranks, Math.Min(PROOF_HARNESS_STARTS, ranks.Count(rank => rank < 2) + PROOF_HARNESS_REST));
+    }
+
+    /// <summary>Run both sequences beside each other many times. Which call meets which is partly left to chance, so this is a sample.</summary>
+    public static string Sample(Func<object> make, Func<object, JsonElement, string> run, Action<object> close, JsonElement row, int width, JsonElement after)
+    {
+        var application = new Application(make, run, close, row[width], row[width + 1], after);
+        if (row.GetArrayLength() > width + 2) return JsonSerializer.Serialize(Once(application, row[width + 2].Deserialize<Way>()!));
+        var found = new Dictionary<string, (string Order, int Times)>();
+        bool good = true;
+        int number = 0;
+        long[] took = [0, 0];
+
+        Came Keep(Came came)
+        {
+            good = !came.Broken;
+            found[came.Outcome] = found.TryGetValue(came.Outcome, out var known) ? (known.Order, known.Times + 1) : (came.Order, 1);
+            return came;
+        }
+
+        // Run once with stops. One run in four is left alone: B may start at any moment of A, and A at any of B.
+        Came Try(Way way)
+        {
+            if (number % 4 == 0)
+            {
+                Came came = Keep(Once(application, new(++number, 0, Late: s_chance.NextInt64(took[0] + took[1] + 1) - took[1])));
+                for (int i = 0; i < 2; i++) took[i] = Math.Min(came.Took[i], 2 * took[i] + 1000);  // One interruption does not count for much.
+                if (!good) return came;
+            }
+            return Keep(Once(application, way with { Run = ++number }));
+        }
+
+        // One caller after the other. What goes on on other threads can go a few ways by itself, so look for a known one.
+        var states = new HashSet<string>();
+        Came Alone(int first, Func<string, bool> known)
+        {
+            for (int n = 1; ; n++)
+            {
+                Came came = Keep(Once(application, new(++number, first)));
+                string state = $"{first} {came.State}";
+                if (good) states.Add(state);
+                if (!good || !came.Hops || n == 20 || known(state)) return came;
+            }
+        }
+
+        // How many stops, pairs of stops and stops in a new process, of how many.
+        int[] stops = [0, 0], pairs = [0, 0], starts = [0, 0];
+        // A row that comes back and does the same again has been here before.
+        string name = row.GetRawText();
+        bool back = !s_met.Add(name), explore = !back;
+        var alone = new List<long[]>();
+        int most = 0;
+        for (int first = 0; first < 2 && good; first++)
+        {
+            Came came = Alone(first, state => !back || s_met.Contains(name + state));
+            if (!good) break;
+            alone.Add(came.Paths[first]);
+            explore |= !s_met.Contains($"{name}{first} {came.State}");
+            most = Math.Max(most, came.Paths.Max(path => path.Length));
+        }
+        // One caller that takes many more steps than it ever needs waits in a loop.
+        most = Math.Min(10 * most + 1000, 10_000);
+        // Each caller stops at each of its steps until the other ended or waits. Then come pairs: the other caller stops as well,
+        // at one of the steps that it took meanwhile, until the first ended or waits.
+        var meets = new List<Way>();
+        var ranks = new List<int>();
+        for (int first = 0; first < 2 && explore && good; first++)
+        {
+            List<int> again = Again(alone[first]);
+            stops[1] += again.Count;
+            foreach (int at in Choose(again, first == 1 ? PROOF_HARNESS_STEPS - stops[0] : PROOF_HARNESS_STEPS - Math.Min(alone[1].Length, PROOF_HARNESS_STEPS / 2)))
+            {
+                var way = new Way(0, first, at + 1, Most: most);
+                Came came = Try(way);
+                stops[0]++;
+                if (!good) break;
+                List<int> there = Again(came.Paths[1 - first].Take(came.Met));
+                meets.AddRange(there.Select((_, i) => way with { Other = i + 1 }));
+                ranks.AddRange(there.Select(rank => Math.Max(rank, again[at])));
+            }
+        }
+        if (explore && good)
+        {
+            List<int> turns = Choose(ranks, PROOF_HARNESS_PAIRS);
+            pairs = [turns.Count, ranks.Count];
+            foreach (int turn in turns) if (good) Try(meets[turn]);
+        }
+        // One caller after the other again, here and in a new process. When the application does the same in both, it has nothing
+        // left to start, and the runs above say it all. Otherwise the caller that starts it stops there as well, each time in a
+        // new process. That takes long to begin, so nothing runs in one that goes the way of an earlier one.
+        for (int first = 0; first < 2 && explore && good; first++)
+        {
+            Came here = Alone(first, _ => true);
+            if (!good) break;
+            long[] later = here.Paths[first];
+            if (!s_met.Add($"way {first} {here.State[here.Outcome.Length..]}")) continue;
+            Came there = Keep(Afresh(row, new(++number, first)));
+            if (!good || here.State == there.State || (there.Hops && Alone(first, state => state == $"{first} {there.State}").State == there.State)) continue;
+            long[] path = there.Paths[first];
+            List<int> turns = Starts(later, path);
+            starts = [starts[0] + turns.Count, starts[1] + path.Length];
+            string other = Key(there.Paths[1 - first]);
+            foreach (int at in turns)
+                // The same steps up to here have met the same steps of the other caller in an earlier row.
+                if (good && s_met.Add($"start {Key(path.AsSpan(0, at + 1))} {other}")) Keep(Afresh(row, new(++number, first, at + 1, Most: most)));
+        }
+        if (good) foreach (string state in states) s_met.Add(name + state);
+        IEnumerable<string> schedules = found.OrderBy(one => one.Key.StartsWith("\"deadlock", StringComparison.Ordinal))
+            .Select(one => $"{{\"order\":\"{one.Value.Order}\",\"times\":{one.Value.Times},{one.Key}}}");
+        return $"{{\"$threads\":{{\"sampled\":true,\"tried\":{{\"stops\":[{stops[0]},{stops[1]}],\"pairs\":[{pairs[0]},{pairs[1]}],\"starts\":[{starts[0]},{starts[1]}]}},"
+            + $"\"schedules\":[{string.Join(",", schedules)}]}}}}";
+    }
+}
+#endif

@@ -1,0 +1,16 @@
+{
+  "covers": "Node functions and services called directly, with whole numbers, money, listed values and errors",
+  "needs": ["node"],
+  "inputs": ["examples/price/price.rf"],
+  "runs": [
+    {"name": "total", "command": ["prove", "../../../examples/price/price.rf", "--call", "shop.mjs:total"], "expect": {"status": "pass", "rows": 1001}},
+    {"name": "label", "command": ["prove", "label.rf", "--call", "shop.mjs:label"], "expect": {"status": "pass", "rows": 1506}},
+    {"name": "service", "command": ["prove", "../../../examples/price/price.rf", "--call", "shop.mjs:createShop:total"], "expect": {"status": "pass", "rows": 1001}},
+    {"name": "one too many", "edit": {"shop.mjs": ["export const total = subtotal => subtotal + 7", "export const total = subtotal => subtotal + 8"]},
+     "command": ["prove", "../../../examples/price/price.rf", "--call", "shop.mjs:total"], "expect": {"status": "fail"}, "because": "total"},
+    {"name": "boundary", "edit": {"shop.mjs": ["amount >= 2", "amount > 2"]},
+     "command": ["prove", "label.rf", "--call", "shop.mjs:label"], "expect": {"status": "fail"}, "because": "label"},
+    {"name": "another error", "edit": {"shop.mjs": ["RangeError", "TypeError"]},
+     "command": ["prove", "label.rf", "--call", "shop.mjs:label"], "expect": {"status": "fail"}, "because": "raised TypeError"}
+  ]
+}

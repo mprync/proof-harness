@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "global": [],
+  "flows": [{
+    "id": "TICKETS-BUY", "contract": "tickets.rf", "scenario": "tickets.json", "worker": ["python3", "tickets.py"],
+    "dependencies": ["tickets.py"], "watch": [], "count": 18, "seed": 42
+  }]
+}

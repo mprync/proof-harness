@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "global": [],
+  "flows": [{
+    "id": "day", "contract": "call.rf", "worker": ["php", "day.php"], "call": {"name": "day"}, "clock": "$0",
+    "dependencies": [], "watch": [], "count": 3, "seed": 1
+  }]
+}

@@ -1,0 +1,12 @@
+{
+  "reuse": true,
+  "database": {"server": "$ENV:PROOF_HARNESS_SERVER", "whole": true, "env": {"CACHE_HOST": "{host}", "CACHE_PORT": "{port}"}},
+  "reset": [["set", "tickets", 0, 0, "$0"]],
+  "steps": [
+    {"together": [
+      [{"http": "POST /buy", "text": "$1", "take": ["status"]}],
+      [{"http": "POST /buy", "text": "$2", "take": ["status"]}]
+    ]},
+    {"read": ["mg", "tickets", "v", "t", "f"], "take": ["/v", "/t", "/f"]}
+  ]
+}

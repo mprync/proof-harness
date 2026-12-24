@@ -1,0 +1,13 @@
+{
+  "needs": ["docker:memcached:1.6-alpine"],
+  "database": {
+    "scenario": {"server": "$ENV:PROOF_HARNESS_SERVER", "whole": true},
+    "schema": [["set", "note", 0, 0, "empty"]],
+    "write": ["set", "note", 0, 0, "$0"],
+    "read": ["mg", "note", "v"],
+    "take": "/v",
+    "values": [0.10, 12345678901234.5678, 9007199254740993, "Ångström; 'x'"],
+    "cannot": ["null"],
+    "wrong": ["incr", "nothing", 1]
+  }
+}

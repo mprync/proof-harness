@@ -1,0 +1,11 @@
+{
+  "covers": ".NET code called through a development hook",
+  "needs": ["dotnet"],
+  "folder": "examples/price",
+  "inputs": ["agent/hooks.py", "agent/hook.*.in"],
+  "runs": [
+    {"name": "correct", "command": ["prove", "price.rf", "--hook", "native/Shop.csproj:Total"], "expect": {"status": "pass", "rows": 1001}},
+    {"name": "planted", "edit": {"native/Program.cs": ["subtotal + fee", "subtotal + fee + 1"]},
+     "command": ["prove", "price.rf", "--hook", "native/Shop.csproj:Total"], "expect": {"status": "fail"}, "because": "total"}
+  ]
+}

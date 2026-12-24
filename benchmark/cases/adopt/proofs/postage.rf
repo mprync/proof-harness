@@ -1,0 +1,4 @@
+# source: test test_shop.py::Shop::test_postage
+flow postage
+in grams 0..210
+out price = if(grams > 200, 40, grams / 5)

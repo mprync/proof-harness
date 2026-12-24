@@ -1,0 +1,8 @@
+# The night job writes one total. It is exact to the cent and leaves out what was cancelled.
+flow settle
+in first 0.10..0.11
+in second 0.20..0.21
+out exit = 0
+out days = 1
+out total = first + second
+out sales = 2

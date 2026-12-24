@@ -1,0 +1,20 @@
+{
+  "covers": "A page that looks exactly as a person approved it",
+  "needs": ["python", "chrome", "firefox"],
+  "memory": 1500,
+  "inputs": ["agent/browser", "agent/steps.py"],
+  "runs": [
+    {"name": "a picture nobody approved", "command": ["prove", "receipt.rf", "--http", "receipt.json", "python3", "app.py"],
+     "expect": {"status": "error"}, "because": "there is no approved picture"},
+    {"name": "approving is never a pass", "command": ["prove", "--approve", "receipt.rf", "--http", "receipt.json", "python3", "app.py"],
+     "expect": {"status": "error"}, "because": "approved"},
+    {"name": "correct", "command": ["prove", "receipt.rf", "--http", "receipt.json", "python3", "app.py"],
+     "expect": {"status": "pass", "rows": 4}},
+    {"name": "one changed pixel", "env": {"FAULT": "pixel"},
+     "command": ["prove", "receipt.rf", "--http", "receipt.json", "python3", "app.py"], "expect": {"status": "fail"}, "because": "same"},
+    {"name": "a text moved by one pixel", "env": {"FAULT": "shift"},
+     "command": ["prove", "receipt.rf", "--http", "receipt.json", "python3", "app.py"], "expect": {"status": "fail"}, "because": "same"},
+    {"name": "a change that one must scroll to in a list", "env": {"FAULT": "below"},
+     "command": ["prove", "receipt.rf", "--http", "receipt.json", "python3", "app.py"], "expect": {"status": "fail"}, "because": "same"}
+  ]
+}

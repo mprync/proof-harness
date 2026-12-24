@@ -1,0 +1,19 @@
+{
+  "covers": "CockroachDB: a private database for each run, exact values, commits and every order of two requests",
+  "needs": ["python", "docker:cockroachdb/cockroach:latest-v25.4"],
+  "memory": 700,
+  "server": {"port": 26257, "address": "postgres://root@{host}:{port}", "args": ["start-single-node", "--insecure", "--cache=64MiB", "--max-sql-memory=96MiB"]},
+  "folder": "benchmark/apps/bank",
+  "inputs": ["agent/databases.py", "agent/db_postgres.py", "agent/together.py"],
+  "runs": [
+    {"name": "correct", "command": ["prove", "proof.json"], "expect": {"status": "pass", "rows": 16}},
+    {"name": "a withdrawal is lost", "edit": {"bank.py": ["    db.execute(BEGIN)\n    balance = db.query(f\"SELECT balance FROM account{HINT} WHERE id = 1{LOCK}\")[0][0]\n", "    balance = db.query(f\"SELECT balance FROM account{HINT} WHERE id = 1{LOCK}\")[0][0]\n    db.execute(BEGIN)\n"], "withdraw.rf": ["100.00..100.01", "100.01..100.01"]},
+     "command": ["prove", "proof.json"], "expect": {"status": "fail"}, "because": "balance"},
+    {"name": "never committed", "edit": {"bank.py": ["\"COMMIT\"", "\"ROLLBACK\""], "withdraw.rf": ["100.00..100.01", "100.01..100.01"]},
+     "command": ["prove", "proof.json"], "expect": {"status": "fail"}, "because": "balance"},
+    {"name": "a cent is lost", "edit": {"bank.py": ["[balance - amount]", "[round(balance - amount, 1)]"], "withdraw.rf": ["100.00..100.01", "100.01..100.01"]},
+     "command": ["prove", "proof.json"], "expect": {"status": "fail"}, "because": "balance"},
+    {"name": "a name is damaged", "edit": {"bank.py": ["SET balance = ?", "SET owner = 'Zoe', balance = ?"], "withdraw.rf": ["100.00..100.01", "100.01..100.01"]},
+     "command": ["prove", "proof.json"], "expect": {"status": "fail"}, "because": "owner"}
+  ]
+}

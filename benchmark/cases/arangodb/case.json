@@ -1,0 +1,14 @@
+{
+  "covers": "ArangoDB: a private database for each run and every order of two requests",
+  "needs": ["python", "docker:arangodb:3.12"],
+  "inputs": ["agent/databases.py", "agent/together.py", "agent/db_http.py", "agent/products/arangodb.json", "benchmark/apps/stores"],
+  "runs": [
+    {"name": "correct", "command": ["prove", "proof.json"], "expect": {"status": "pass", "rows": 8}},
+    {"name": "read, change and write", "edit": {"bank.py": ["left, unchanged]", "left]"], "withdraw.rf": ["100..101", "101..101"]},
+     "command": ["prove", "proof.json"], "expect": {"status": "fail"}, "because": "balance"},
+    {"name": "a cent is lost", "edit": {"bank.py": ["account[\"balance\"] - amount}", "account[\"balance\"] - amount - 1}"], "withdraw.rf": ["100..101", "101..101"]},
+     "command": ["prove", "proof.json"], "expect": {"status": "fail"}, "because": "balance"},
+    {"name": "a second account", "edit": {"bank.py": ["left, unchanged], placed=True).status != 412:", "left, unchanged], placed=True).status != 412:\n            db.run(\"INSERT {balance: 0} INTO account\")"], "withdraw.rf": ["100..101", "101..101"]},
+     "command": ["prove", "proof.json"], "expect": {"status": "fail"}, "because": "accounts"}
+  ]
+}

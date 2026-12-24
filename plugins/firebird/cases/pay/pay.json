@@ -1,0 +1,11 @@
+{
+  "database": {"server": "$ENV:PROOF_HARNESS_SERVER", "schema": ["schema.sql"],
+               "env": {"BANK": "localhost:{path}", "BANK_PORT": "{port}", "ISC_USER": "{user}", "ISC_PASSWORD": "{password}"}},
+  "reset": [["DELETE FROM entry"], ["UPDATE OR INSERT INTO account VALUES (1, ?)", "$0"]],
+  "reuse": true,
+  "steps": [
+    {"run": ["{app}", "$1", "$2"], "take": ["exit"]},
+    {"read": "SELECT balance FROM account", "take": ["/0/BALANCE"]},
+    {"read": "SELECT amount, note FROM entry", "take": [""]}
+  ]
+}

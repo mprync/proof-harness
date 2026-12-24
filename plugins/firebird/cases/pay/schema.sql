@@ -1,0 +1,2 @@
+CREATE TABLE account (id INTEGER PRIMARY KEY, balance DECIMAL(12, 2) NOT NULL);
+CREATE TABLE entry (amount DECIMAL(12, 2), note VARCHAR(40));

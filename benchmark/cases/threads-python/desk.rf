@@ -1,0 +1,21 @@
+flow desk
+steps 0..1
+threads 2
+state numbers = 0
+state counts = 0
+state opened = 0
+state version = 0
+do number
+  set numbers = numbers + 1
+  out number = numbers
+do count
+  set counts = counts + 1
+  out count = counts
+do open
+  set opened = 1
+  out seen = version
+do upgrade
+  set version = 1
+  out waited = opened
+do latest
+  out version = version

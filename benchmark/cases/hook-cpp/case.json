@@ -1,0 +1,11 @@
+{
+  "covers": "C++ code called through a development hook",
+  "needs": ["c++"],
+  "folder": "examples/postage",
+  "inputs": ["agent/hooks.py", "agent/hook.*.in"],
+  "runs": [
+    {"name": "correct", "command": ["prove", "postage.rf", "--hook", "postage.cpp:postage.quote"], "expect": {"status": "pass", "rows": 600}},
+    {"name": "planted", "edit": {"postage.cpp": ["rest > 5 ||", "rest >= 5 ||"]},
+     "command": ["prove", "postage.rf", "--hook", "postage.cpp:postage.quote"], "expect": {"status": "fail"}, "because": "price"}
+  ]
+}

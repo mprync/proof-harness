@@ -1,0 +1,9 @@
+{
+  "services": {"bank": {"env": "BANK_URL", "replies": [{"on": "POST /charge"}]}},
+  "steps": [
+    {"http": "POST /pay", "json": "$0", "take": ["status"]},
+    {"clock": {"plus": 3600}},
+    {"file": "receipt.txt", "take": [""]},
+    {"service": "bank", "take": ["count"]}
+  ]
+}

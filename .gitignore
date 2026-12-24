@@ -1,0 +1,34 @@
+# Built by Cargo and by the hooks
+target/
+bin/
+obj/
+
+# What Proof Harness keeps beside a manifest: checkpoints and private builds
+.proof-harness/
+
+# Reports of the gate and the benchmark, and tools that they fetch
+.out/
+.tools/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+
+# Node
+node_modules/
+!benchmark/cases/*/node_modules/
+
+# Secrets and local settings
+.env
+.env.*
+*.local
+*.local.*
+
+# Editors and systems
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp

@@ -1,0 +1,113 @@
+// Rewrites Go files so that a caller can be stopped before any statement. Lines keep their numbers.
+package main
+
+import (
+	"encoding/json"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"os"
+	"regexp"
+	"slices"
+	"strings"
+)
+
+func main() {
+	var files map[string]struct {
+		To      string
+		Between bool
+	}
+	if err := json.NewDecoder(os.Stdin).Decode(&files); err != nil {
+		panic(err)
+	}
+	for from, file := range files {
+		to, between := file.To, file.Between
+		text, err := os.ReadFile(from)
+		if err != nil {
+			panic(err)
+		}
+		set := token.NewFileSet()
+		file, err := parser.ParseFile(set, from, text, parser.ParseComments|parser.SkipObjectResolution)
+		if err != nil {
+			panic(err)
+		}
+		var points []int
+		what := map[int]string{}
+		before := func(list []ast.Stmt) {
+			for _, statement := range list {
+				points = append(points, set.Position(statement.Pos()).Offset)
+			}
+		}
+		ast.Inspect(file, func(node ast.Node) bool {
+			switch node := node.(type) {
+			case *ast.CallExpr:
+				// One statement can use an atomic value to change one, and another caller can come between the two.
+				if last := len(node.Args) - 1; between && changes(node) {
+					from, to := set.Position(node.Args[last].Pos()).Offset, set.Position(node.Args[last].End()).Offset
+					points = append(points, from, to)
+					what[from] += "_proofHarnessBetween("
+					what[to] += ")"
+				}
+			case *ast.FuncDecl:
+				// A function with a directive has rules of its own.
+				return node.Doc == nil || !slices.ContainsFunc(node.Doc.List, func(c *ast.Comment) bool { return strings.HasPrefix(c.Text, "//go:") })
+			case *ast.BlockStmt:
+				if len(node.List) > 0 {
+					switch node.List[0].(type) {
+					case *ast.CaseClause, *ast.CommClause:
+						return true
+					}
+				}
+				before(node.List)
+			case *ast.CaseClause:
+				before(node.Body)
+			case *ast.CommClause:
+				before(node.Body)
+			}
+			return true
+		})
+		slices.Sort(points)
+		for i := len(points) - 1; i >= 0; i-- {
+			put := what[points[i]]
+			if put == "" {
+				put = "_proofHarnessPause(); "
+			}
+			text = slices.Insert(text, points[i], []byte(put)...)
+		}
+		if err := os.WriteFile(to, text, 0o600); err != nil {
+			panic(err)
+		}
+	}
+}
+
+var changing = regexp.MustCompile(`^(Store|Swap|CompareAndSwap|Add|And|Or)((Int|Uint)(32|64)|Uintptr|Pointer)?$`)
+var single = regexp.MustCompile(`^(u?int(8|16|32|64)?|uintptr|bool|Load|Swap|Add|CompareAndSwap|And|Or|min|max|len)((Int|Uint)(32|64)|Uintptr|Pointer)?$`)
+
+// Whether this may be a function of sync/atomic that changes a value to what another call says.
+func changes(call *ast.CallExpr) (found bool) {
+	if !changing.MatchString(name(call.Fun)) || len(call.Args) == 0 {
+		return false
+	}
+	value := call.Args[len(call.Args)-1]
+	// The only argument may stand for several values.
+	if inner, ok := value.(*ast.CallExpr); ok && len(call.Args) == 1 && !single.MatchString(name(inner.Fun)) {
+		return false
+	}
+	ast.Inspect(value, func(node ast.Node) bool {
+		_, function := node.(*ast.FuncLit)
+		_, call := node.(*ast.CallExpr)
+		found = found || call
+		return !function
+	})
+	return
+}
+
+func name(function ast.Expr) string {
+	switch function := function.(type) {
+	case *ast.SelectorExpr:
+		return function.Sel.Name
+	case *ast.Ident:
+		return function.Name
+	}
+	return ""
+}

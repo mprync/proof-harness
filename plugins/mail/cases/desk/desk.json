@@ -1,0 +1,11 @@
+{
+  "database": {"engine": "maildir", "env": {"MAILBOX": "{path}"}},
+  "reset": [["fill", "", []], ["fill", "Urgent", []]],
+  "services": {"relay": {"kind": "smtp", "env": "RELAY", "replies": [{"on": "MAIL /*", "drop": "$2"}]}},
+  "steps": [
+    {"mail": {"from": "ann@example.org", "to": ["desk@example.org"], "subject": "$0", "text": "$1"}},
+    {"read": ""},
+    {"read": "Urgent"},
+    {"service": "relay", "take": ["/*/path", "/*/headers/Subject"]}
+  ]
+}

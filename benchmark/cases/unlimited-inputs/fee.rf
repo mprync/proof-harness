@@ -1,0 +1,7 @@
+flow fee
+in amount any int
+in code any text
+in region any int
+in weight any int
+out area = region
+out fee = if(code == "STAFF", 0, if(weight > 1000, 12, 5))

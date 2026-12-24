@@ -1,0 +1,10 @@
+{
+  "reuse": true,
+  "late": 0,
+  "database": {"server": "$ENV:PROOF_HARNESS_SERVER", "schema": ["schema.sql"], "env": "DATABASE_URL"},
+  "reset": [["DELETE FROM bill"], ["INSERT INTO bill VALUES (?, '30 days')", "$0"]],
+  "steps": [
+    {"http": "POST /pay", "json": {"amount": "$1"}, "take": ["status", "/within"]},
+    {"read": "SELECT owed FROM bill"}
+  ]
+}

@@ -1,0 +1,12 @@
+{
+  "covers": "a program that asks for a rate over a plain connection, one line each way",
+  "runs": [
+    {"name": "correct", "command": ["prove", "rates.rf", "--http", "rates.json", "python3", "shop.py"], "expect": {"status": "pass", "rows": 18}},
+    {"name": "asks for dollars", "edit": {"shop.py": ["RATE EUR", "RATE USD"]},
+     "command": ["prove", "rates.rf", "--http", "rates.json", "python3", "shop.py"], "expect": {"status": "fail"}, "because": "question"},
+    {"name": "hides that the rate is missing", "edit": {"shop.py": ["else 0)", "else amount)"]},
+     "command": ["prove", "rates.rf", "--http", "rates.json", "python3", "shop.py"], "expect": {"status": "fail"}, "because": "price"},
+    {"name": "asks twice", "edit": {"shop.py": ["    lines.write(\"RATE EUR\\n\")", "    lines.write(\"RATE EUR\\n\" * 2)"]},
+     "command": ["prove", "rates.rf", "--http", "rates.json", "python3", "shop.py"], "expect": {"status": "fail"}, "because": "asked"}
+  ]
+}

@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 446" width="960" height="446" role="img" aria-label="Whole runs from a cold start. 31,209 inputs of a Python class, 12 checks each: Proof Harness 179 ms, pytest, a test per input 10.4 s. The same 31,209 inputs of a JavaScript class: Proof Harness 230 ms, node --test, a test per input 3.19 s. 1,506 inputs of a Python function: Proof Harness 235 ms, pytest, a test per input 608 ms"><title>Whole runs from a cold start. 31,209 inputs of a Python class, 12 checks each: Proof Harness 179 ms, pytest, a test per input 10.4 s. The same 31,209 inputs of a JavaScript class: Proof Harness 230 ms, node --test, a test per input 3.19 s. 1,506 inputs of a Python function: Proof Harness 235 ms, pytest, a test per input 608 ms</title><defs><marker id="soft" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L8 4L0 8Z" fill="#5b646e"/></marker><marker id="main" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L8 4L0 8Z" fill="#257de0"/></marker><marker id="good" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L8 4L0 8Z" fill="#0a8a1c"/></marker><marker id="bad" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L8 4L0 8Z" fill="#dc3c3d"/></marker></defs><style>.s{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif}.m{font-family:ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,'Liberation Mono',monospace}</style><rect x="0.5" y="0.5" width="959" height="445" rx="10" fill="#ffffff" stroke="#d9dde2"/>
+<text x="28" y="38" class="s" font-size="18" font-weight="650" fill="#1b1f24" text-anchor="start" xml:space="preserve">The same inputs and the same checks, from a cold start</text>
+<text x="28" y="60" class="s" font-size="13" font-weight="400" fill="#5b646e" text-anchor="start" xml:space="preserve">Median of 11 runs, whole process. Apple M4 Max, Python 3.14.2, Node 24.5.0. Each group has its own scale.</text>
+<text x="28" y="98" class="s" font-size="14" font-weight="600" fill="#1b1f24" text-anchor="start" xml:space="preserve">31,209 inputs of a Python class, 12 checks each</text>
+<path d="M240.5 114v68" stroke="#d9dde2"/>
+<text x="228" y="136" class="s" font-size="13.5" font-weight="600" fill="#1b1f24" text-anchor="end" xml:space="preserve">Proof Harness</text>
+<path d="M241 121h6.1q4 0 4 4v12q0 4 -4 4h-6.1z" fill="#257de0"/>
+<text x="261.1111911446079" y="136" class="s" font-size="13.5" font-weight="600" fill="#1b1f24" text-anchor="start" xml:space="preserve">179 ms</text>
+<text x="228" y="170" class="s" font-size="13.5" font-weight="400" fill="#5b646e" text-anchor="end" xml:space="preserve">pytest, a test per input</text>
+<path d="M241 155h586.0q4 0 4 4v12q0 4 -4 4h-586.0z" fill="#aab2bb"/>
+<text x="841.0" y="170" class="s" font-size="13.5" font-weight="400" fill="#1b1f24" text-anchor="start" xml:space="preserve">10.4 s</text>
+<text x="28" y="222" class="s" font-size="14" font-weight="600" fill="#1b1f24" text-anchor="start" xml:space="preserve">The same 31,209 inputs of a JavaScript class</text>
+<path d="M240.5 238v68" stroke="#d9dde2"/>
+<text x="228" y="260" class="s" font-size="13.5" font-weight="600" fill="#1b1f24" text-anchor="end" xml:space="preserve">Proof Harness</text>
+<path d="M241 245h38.6q4 0 4 4v12q0 4 -4 4h-38.6z" fill="#257de0"/>
+<text x="293.6365704781183" y="260" class="s" font-size="13.5" font-weight="600" fill="#1b1f24" text-anchor="start" xml:space="preserve">230 ms</text>
+<text x="228" y="294" class="s" font-size="13.5" font-weight="400" fill="#5b646e" text-anchor="end" xml:space="preserve">node --test, a test per input</text>
+<path d="M241 279h586.0q4 0 4 4v12q0 4 -4 4h-586.0z" fill="#aab2bb"/>
+<text x="841.0" y="294" class="s" font-size="13.5" font-weight="400" fill="#1b1f24" text-anchor="start" xml:space="preserve">3.19 s</text>
+<text x="28" y="346" class="s" font-size="14" font-weight="600" fill="#1b1f24" text-anchor="start" xml:space="preserve">1,506 inputs of a Python function</text>
+<path d="M240.5 362v68" stroke="#d9dde2"/>
+<text x="228" y="384" class="s" font-size="13.5" font-weight="600" fill="#1b1f24" text-anchor="end" xml:space="preserve">Proof Harness</text>
+<path d="M241 369h223.7q4 0 4 4v12q0 4 -4 4h-223.7z" fill="#257de0"/>
+<text x="478.72678691813144" y="384" class="s" font-size="13.5" font-weight="600" fill="#1b1f24" text-anchor="start" xml:space="preserve">235 ms</text>
+<text x="228" y="418" class="s" font-size="13.5" font-weight="400" fill="#5b646e" text-anchor="end" xml:space="preserve">pytest, a test per input</text>
+<path d="M241 403h586.0q4 0 4 4v12q0 4 -4 4h-586.0z" fill="#aab2bb"/>
+<text x="841.0" y="418" class="s" font-size="13.5" font-weight="400" fill="#1b1f24" text-anchor="start" xml:space="preserve">608 ms</text></svg>

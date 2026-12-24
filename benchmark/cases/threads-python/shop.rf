@@ -1,0 +1,18 @@
+flow shop
+steps 0..1
+threads 2
+state counts = 0
+do count
+  set counts = counts + 1
+  out count = counts
+do quick
+  set counts = counts + 1
+  out count = counts
+do connect
+  out alone = 1
+do call
+  out rings = 1
+do mute
+  out rings = 1
+do total
+  out count = counts

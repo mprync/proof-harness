@@ -1,0 +1,14 @@
+{
+  "covers": "DynamoDB: private table names for each run and every order of two requests",
+  "needs": ["python", "docker:amazon/dynamodb-local:3.3.2"],
+  "inputs": ["agent/databases.py", "agent/together.py", "agent/db_http.py", "agent/products/dynamodb.json", "benchmark/apps/stores"],
+  "runs": [
+    {"name": "correct", "command": ["prove", "proof.json"], "expect": {"status": "pass", "rows": 8}},
+    {"name": "read, change and write", "edit": {"bank.py": ["\"SET balance = balance - :amount\",\n        \"ConditionExpression\": \"balance >= :amount\", \"ExpressionAttributeValues\": {\":amount\": {\"N\": amount}}", "\"SET balance = :left\",\n        \"ExpressionAttributeValues\": {\":left\": {\"N\": balance - amount}}"], "withdraw.rf": ["100..101", "101..101"]},
+     "command": ["prove", "proof.json"], "expect": {"status": "fail"}, "because": "balance"},
+    {"name": "a cent is lost", "edit": {"bank.py": ["{\":amount\": {\"N\": amount}}", "{\":amount\": {\"N\": amount + 1}}"], "withdraw.rf": ["100..101", "101..101"]},
+     "command": ["prove", "proof.json"], "expect": {"status": "fail"}, "because": "balance"},
+    {"name": "a balance kept as text", "edit": {"bank.py": ["\"SET balance = balance - :amount\",\n        \"ConditionExpression\": \"balance >= :amount\", \"ExpressionAttributeValues\": {\":amount\": {\"N\": amount}}", "\"SET balance = :left\",\n        \"ExpressionAttributeValues\": {\":left\": {\"S\": str(balance - amount)}}"], "withdraw.rf": ["100..101", "101..101"]},
+     "command": ["prove", "proof.json"], "expect": {"status": "fail"}, "because": "balance"}
+  ]
+}

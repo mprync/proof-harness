@@ -1,0 +1,703 @@
+// Compiled alongside the selected class, exclusively in a private directory.
+// PROOF_HARNESS_PACKAGE
+import java.io.BufferedInputStream;
+import java.io.BufferedReader;
+import java.io.EOFException;
+import java.io.FileDescriptor;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
+import java.io.PushbackInputStream;
+import java.lang.reflect.Array;
+import java.lang.reflect.Constructor;
+import java.lang.reflect.Executable;
+import java.lang.reflect.Field;
+import java.lang.reflect.GenericArrayType;
+import java.lang.reflect.InaccessibleObjectException;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
+import java.lang.reflect.ParameterizedType;
+import java.lang.reflect.Type;
+import java.lang.reflect.TypeVariable;
+import java.lang.reflect.WildcardType;
+import java.math.BigDecimal;
+import java.math.BigInteger;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collection;
+import java.util.Comparator;
+import java.util.Deque;
+import java.util.EnumSet;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.NoSuchElementException;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.Set;
+import java.util.SortedSet;
+import java.util.UUID;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.CompletionStage;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Future;
+
+final class ProofHarness {
+    @FunctionalInterface
+    interface Call { void run(long[] row, ByteBuffer result) throws Exception; }
+
+    // A value with no exact JSON form. A cycle spoils the whole result, anything else only its own place.
+    private static final class Unsupported extends RuntimeException {
+        final boolean whole;
+
+        Unsupported(Object value, String reason) { this(value, reason, false); }
+
+        Unsupported(Object value, String reason, boolean whole) {
+            super((value instanceof Map ? "object" : value.getClass().getSimpleName()) + ": " + reason);
+            this.whole = whole;
+        }
+    }
+
+    public static void main(String[] args) throws Exception {
+        OutputStream output = new FileOutputStream(FileDescriptor.out);
+        System.setOut(System.err);
+        // An error on any thread stops the worker, whatever the rows say.
+        Thread.setDefaultUncaughtExceptionHandler((thread, error) -> {
+            error.printStackTrace();
+            Runtime.getRuntime().halt(1);
+        });
+        PushbackInputStream input = new PushbackInputStream(new BufferedInputStream(System.in, 65536));
+        int first = input.read();
+        if (first == -1) return;
+        input.unread(first);
+        if (first == '[') values(input, output);
+        else PROOF_HARNESS_BINARY
+    }
+
+    private static void close(Object owner) throws Exception {
+        if (owner instanceof AutoCloseable) ((AutoCloseable) owner).close();
+    }
+
+    // Each line is a batch of rows. An application error is an observation, not a crash.
+    private static void values(InputStream input, OutputStream output) throws Exception {
+        Map<?, ?> plan = (Map<?, ?>) new Parser(PROOF_HARNESS_PLAN).whole();
+        int width = ((BigDecimal) plan.get("in")).intValueExact();
+        List<?> actions = (List<?>) plan.get("do");
+        Object owner = actions == null ? owner() : null;
+        Method method = actions == null ? target(owner, width) : null;
+        BufferedReader lines = new BufferedReader(new InputStreamReader(input, StandardCharsets.UTF_8));
+        for (String line; (line = lines.readLine()) != null;) {
+            List<Object> replies = new ArrayList<>();
+            for (Object row : (List<?>) new Parser(line).whole()) {
+                List<?> cells = (List<?>) row;
+                replies.add(actions == null ? observe(method, owner, cells).reply() : sequence(actions, width, cells));
+            }
+            StringBuilder reply = new StringBuilder();
+            write(reply, replies, 0);
+            output.write(reply.append('\n').toString().getBytes(StandardCharsets.UTF_8));
+            output.flush();
+        }
+        close(owner);
+    }
+
+    private static Class<?> type() throws Exception {
+        return Class.forName("PROOF_HARNESS_CLASS");
+    }
+
+    private static Object owner() throws Exception {
+        String factory = "PROOF_HARNESS_FACTORY";
+        return factory.isEmpty() ? null : Objects.requireNonNull(await(method(type(), factory, 0).invoke(null)));
+    }
+
+    private static Method target(Object owner, int width) throws Exception {
+        Method method = method(owner == null ? type() : owner.getClass(), "PROOF_HARNESS_NAME", width);
+        if (owner == null && !Modifier.isStatic(method.getModifiers())) throw new IllegalArgumentException(method + " is not static");
+        return method;
+    }
+
+    // Java would widen a long to double, or a char to a number, without a word. Only plain long inputs go straight in.
+    private static boolean direct(Object owner, int width) throws Exception {
+        Method method = target(owner, width);
+        for (Class<?> kind : method.getParameterTypes()) if (kind != long.class && kind != Long.class) return false;
+        return Set.of(long.class, int.class, short.class, byte.class, Long.class, Integer.class, long[].class).contains(method.getReturnType());
+    }
+
+    // Integer rules also reach methods that take int or return a future.
+    private static Call reflected(Object owner, int width) throws Exception {
+        Method method = target(owner, width);
+        return (row, result) -> {
+            List<Object> cells = new ArrayList<>();
+            for (long value : row) cells.add(BigDecimal.valueOf(value));
+            Observed seen = observe(method, owner, cells);
+            if (seen.raised != null) throw new IllegalStateException(seen.raised.toString());
+            List<?> values = seen.value instanceof List ? (List<?>) seen.value : List.of((BigDecimal) seen.value);
+            if (seen.value instanceof List && values.size() == 1) throw new IOException("Expected a number, not a list of one");
+            for (Object value : values) result.putLong(((BigDecimal) value).longValueExact());
+        };
+    }
+
+    // One object for each row. Every action is a method of that object.
+    private static Object sequence(List<?> actions, int width, List<?> row) throws Exception {
+        // PROOF_HARNESS_TOGETHER
+        if (row.size() != width + 1) throw new IllegalArgumentException("the inputs do not match the rule");
+        Object owner = made(width, row);
+        List<Object> replies = steps(actions, owner, (List<?>) row.get(width));
+        finish(actions, owner);
+        return replies;
+    }
+
+    private static Object made(int width, List<?> row) throws Exception {
+        Class<?> type = type();
+        String name = "PROOF_HARNESS_NAME";
+        List<?> start = row.subList(0, width);
+        Class<?> made = name.equals(type.getSimpleName()) ? type : null;
+        for (Class<?> inner : type.getDeclaredClasses()) if (inner.getSimpleName().equals(name)) made = inner;
+        if (made == null) {
+            Method factory = method(type, name, width);
+            return await(factory.invoke(null, arguments(factory, start)));
+        }
+        List<Constructor<?>> found = new ArrayList<>();
+        for (Constructor<?> c : made.getDeclaredConstructors())
+            if (c.getParameterCount() == width && !c.isSynthetic() && !Modifier.isPrivate(c.getModifiers())) found.add(c);
+        if (found.size() != 1) throw new NoSuchMethodException("expected one constructor of " + name + " with " + width + " parameters");
+        found.get(0).setAccessible(true);
+        return found.get(0).newInstance(arguments(found.get(0), start));
+    }
+
+    private static List<Object> steps(List<?> actions, Object owner, List<?> steps) throws Exception {
+        List<Object> replies = new ArrayList<>();
+        for (Object item : steps) {
+            List<?> step = (List<?>) item;
+            Object[] action = actions.stream().map(a -> ((List<?>) a).toArray()).filter(a -> a[0].equals(step.get(0))
+                    && a[1].equals(BigDecimal.valueOf(step.size() - 1))).findFirst().orElseThrow(
+                    () -> new NoSuchElementException("this caller was not built for the action " + step));
+            Observed seen = observe(method(owner.getClass(), (String) action[0], step.size() - 1), owner, step.subList(1, step.size()));
+            List<?> names = (List<?>) action[2];
+            if (seen.raised == null && (seen.nothing || names.size() > 1 && !(seen.value instanceof Map || seen.value instanceof List))) {
+                // PROOF_HARNESS_ALONE
+                Map<String, Object> members = new LinkedHashMap<>();
+                for (Object member : names) members.put((String) member, shown(member(owner, (String) member)));
+                replies.add(members);
+            } else replies.add(seen.reply());
+        }
+        return replies;
+    }
+
+    private static void finish(List<?> actions, Object owner) throws Exception {
+        for (Object action : actions) if (((List<?>) action).get(0).equals("close")) return;
+        close(owner);
+    }
+
+    private static Object member(Object owner, String name) throws Exception {
+        String tail = Character.toUpperCase(name.charAt(0)) + name.substring(1);
+        for (String spelt : new String[] {name, "get" + tail, "is" + tail}) {
+            List<Method> found = methods(owner.getClass(), spelt, 0);
+            if (!found.isEmpty()) return await(found.get(0).invoke(owner));
+        }
+        for (Class<?> c = owner.getClass(); c != null; c = c.getSuperclass())
+            for (Field field : c.getDeclaredFields())
+                if (field.getName().equals(name) && !Modifier.isStatic(field.getModifiers())) {
+                    field.setAccessible(true);
+                    return field.get(owner);
+                }
+        throw new NoSuchFieldException(owner.getClass().getSimpleName() + " has no field or method named " + name);
+    }
+
+    private static List<Method> methods(Class<?> type, String name, int count) {
+        List<Method> found = new ArrayList<>();
+        Set<String> seen = new HashSet<>();
+        Deque<Class<?>> pending = new ArrayDeque<>(List.of(type));
+        while (!pending.isEmpty()) {
+            Class<?> c = pending.remove();
+            // A compiler's bridge hides the generic method it implements, which is no overload.
+            for (boolean bridge : new boolean[] {false, true})
+                for (Method m : c.getDeclaredMethods())
+                    if (m.getName().equals(name) && m.getParameterCount() == count && m.isSynthetic() == bridge
+                            && !Modifier.isPrivate(m.getModifiers()) && seen.add(Arrays.toString(m.getParameterTypes())) && !bridge)
+                        found.add(m);
+            if (c.getSuperclass() != null) pending.add(c.getSuperclass());
+            pending.addAll(Arrays.asList(c.getInterfaces()));
+        }
+        found.forEach(Method::trySetAccessible);
+        return found;
+    }
+
+    private static Method method(Class<?> type, String name, int count) throws Exception {
+        List<Method> found = methods(type, name, count);
+        if (found.size() == 1) return found.get(0);
+        throw new NoSuchMethodException((found.isEmpty() ? "no method " : "more than one method ") + type.getName() + "." + name
+                + " with " + count + " parameters" + (found.isEmpty() ? "" : ". Give the one to prove its own name"));
+    }
+
+    private static Object[] arguments(Executable target, List<?> row) throws Exception {
+        Type[] kinds = target.getGenericParameterTypes();
+        if (kinds.length != row.size()) throw new IllegalArgumentException("the inputs do not match " + target);
+        Object[] values = new Object[kinds.length];
+        for (int i = 0; i < kinds.length; i++) values[i] = read(row.get(i), kinds[i], Map.of());
+        return values;
+    }
+
+    private static Object await(Object value) throws Exception {
+        if (value instanceof CompletionStage) value = ((CompletionStage<?>) value).toCompletableFuture();
+        return value instanceof Future ? ((Future<?>) value).get() : value;
+    }
+
+    private static final class Observed {
+        Object value;
+        Map<String, Object> raised;
+        boolean nothing;
+
+        Object reply() {
+            return raised != null ? raised : fields("$return", value);
+        }
+
+        Observed raise(Throwable error) {
+            // PROOF_HARNESS_RAISED
+            String name = error.getClass().getSimpleName();
+            raised = fields("$raised", name.isEmpty() ? error.getClass().getName() : name);
+            raised.put("message", String.valueOf(error.getMessage()));
+            return this;
+        }
+    }
+
+    // Only the application's own call can raise. Reading its input or result cannot.
+    private static Observed observe(Method method, Object owner, List<?> row) throws Exception {
+        Object[] inputs = arguments(method, row);
+        Observed seen = new Observed();
+        Object value;
+        // PROOF_HARNESS_BEGIN
+        try {
+            value = method.invoke(owner, inputs);
+        } catch (InvocationTargetException failure) {
+            // PROOF_HARNESS_END
+            return seen.raise(failure.getCause());
+        }
+        // Here the caller waits, so here the caller unwraps. An application that waits itself raised what it raised.
+        try {
+            value = await(value);
+        } catch (ExecutionException failure) {
+            return seen.raise(failure.getCause());
+        } catch (CancellationException failure) {
+            return seen.raise(failure);
+        } finally {
+            // PROOF_HARNESS_END
+        }
+        seen.nothing = method.getReturnType() == void.class || value != null && value.getClass().getName().equals("kotlin.Unit")
+                || value == null && method.getGenericReturnType().getTypeName().endsWith("<java.lang.Void>");
+        seen.value = shown(value);
+        return seen;
+    }
+
+    private static Map<String, Object> fields(String name, Object value) {
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put(name, value);
+        return result;
+    }
+
+    private static Object shown(Object value) {
+        return show(value, 0);
+    }
+
+    private static Object show(Object value, int depth) {
+        try {
+            if (depth > 64) throw new Unsupported(value, "nested too deeply", true);
+            return described(value, depth);
+        } catch (Unsupported reason) {
+            if (reason.whole && depth > 0) throw reason;
+            return fields("$unsupported", reason.getMessage());
+        }
+    }
+
+    private static String text(Object value, String text) {
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (Character.isHighSurrogate(c) && i + 1 < text.length() && Character.isLowSurrogate(text.charAt(i + 1))) i++;
+            else if (Character.isSurrogate(c)) throw new Unsupported(value, "text with half a character");
+        }
+        return text;
+    }
+
+    // An object of the application's own must not read as one of the caller's markers.
+    private static Map<String, Object> genuine(Map<String, Object> fields) {
+        for (String name : fields.size() == 1 ? fields.keySet() : Set.<String>of())
+            if (Set.of("$decimal", "$text", "$unsupported").contains(name) && fields.get(name) instanceof String)
+                throw new Unsupported(fields, "the key " + name);
+        return fields;
+    }
+
+    private static void put(Map<String, Object> fields, Object value, String name, Object shown) {
+        if (fields.containsKey(name)) throw new Unsupported(value, "two fields or keys named " + name);
+        fields.put(name, shown);
+    }
+
+    private static boolean ordered(Object set) {
+        if (set instanceof SortedSet || set instanceof LinkedHashSet || set instanceof EnumSet) return true;
+        try {
+            return Class.forName("java.util.SequencedCollection").isInstance(set);
+        } catch (ClassNotFoundException e) {
+            return false; // Before Java 21.
+        }
+    }
+
+    // One of a fixed set of classes is also known by which one it is. Kotlin closes a sealed class with its constructors.
+    private static boolean variant(Class<?> type) {
+        if (type == null || type == Object.class) return false;
+        try {
+            if ((boolean) Class.class.getMethod("isSealed").invoke(type)) return true;
+        } catch (ReflectiveOperationException e) {
+            // Before Java 17.
+        }
+        boolean closed = Modifier.isAbstract(type.getModifiers()) && !type.isInterface();
+        for (Constructor<?> c : type.getDeclaredConstructors()) closed &= c.isSynthetic() || Modifier.isPrivate(c.getModifiers());
+        return closed || variant(type.getSuperclass()) || Arrays.stream(type.getInterfaces()).anyMatch(ProofHarness::variant);
+    }
+
+    // Plain JSON values: null, Boolean, String, BigDecimal, List and Map.
+    private static Object described(Object value, int depth) {
+        if (value == null || value instanceof Boolean || value instanceof BigDecimal) return value;
+        if (value instanceof CharSequence || value instanceof Character) return text(value, value.toString());
+        if (value instanceof Double || value instanceof Float) {
+            if (!Double.isFinite(((Number) value).doubleValue())) throw new Unsupported(value, value.toString());
+            // A whole number digit by digit, any other as the shortest text that reads back as this value.
+            BigDecimal exact = new BigDecimal(((Number) value).doubleValue());
+            return exact.stripTrailingZeros().scale() <= 0 ? exact : new BigDecimal(value.toString()).stripTrailingZeros();
+        }
+        if (value instanceof Byte || value instanceof Short || value instanceof Integer || value instanceof Long
+                || value instanceof BigInteger) return new BigDecimal(value.toString());
+        if (value instanceof Enum) return ((Enum<?>) value).name();
+        if (value instanceof Optional) return show(((Optional<?>) value).orElse(null), depth + 1);
+        if (value instanceof Map) {
+            Map<String, Object> result = new LinkedHashMap<>();
+            for (Map.Entry<?, ?> e : ((Map<?, ?>) value).entrySet()) {
+                Object key = show(e.getKey(), depth + 1);
+                if (key == null || key instanceof Map || key instanceof List) throw new Unsupported(value, "a key that is not text or a number");
+                put(result, value, key instanceof BigDecimal ? ((BigDecimal) key).toPlainString() : key.toString(), show(e.getValue(), depth + 1));
+            }
+            return genuine(result);
+        }
+        if (value instanceof Collection || value.getClass().isArray()) {
+            List<Object> result = new ArrayList<>();
+            if (value instanceof Collection) for (Object item : (Collection<?>) value) result.add(show(item, depth + 1));
+            else for (int i = 0; i < Array.getLength(value); i++) result.add(show(Array.get(value, i), depth + 1));
+            if (value instanceof Set && !ordered(value)) result.sort(Comparator.comparing(ProofHarness::json, Arrays::compareUnsigned));
+            return result;
+        }
+        Class<?> type = value.getClass();
+        if (type.getName().startsWith("java.time.") || value instanceof UUID || value instanceof java.net.URI) return value.toString();
+        if (type.getName().matches("java\\..*|kotlin\\.U(Byte|Short|Int|Long)") || type.isSynthetic() || value instanceof Throwable)
+            throw new Unsupported(value, "not a value");
+        Map<String, Object> result = new LinkedHashMap<>();
+        for (Class<?> c = type; c != null && c != Object.class; c = c.getSuperclass())
+            for (Field field : c.getDeclaredFields()) {
+                if (Modifier.isStatic(field.getModifiers()) || field.isSynthetic()) continue;
+                try {
+                    field.setAccessible(true);
+                    put(result, value, field.getName(), show(field.get(value), depth + 1));
+                } catch (IllegalAccessException | InaccessibleObjectException e) {
+                    throw new Unsupported(value, "cannot read " + field.getName());
+                }
+            }
+        if (variant(type.getSuperclass()) || Arrays.stream(type.getInterfaces()).anyMatch(ProofHarness::variant))
+            return result.isEmpty() ? type.getSimpleName() : fields(type.getSimpleName(), genuine(result));
+        if (result.isEmpty()) throw new Unsupported(value, "no fields to show");
+        return genuine(result);
+    }
+
+    private static byte[] json(Object value) {
+        StringBuilder out = new StringBuilder();
+        write(out, value, 0);
+        return out.toString().getBytes(StandardCharsets.UTF_8);
+    }
+
+    // `known` holds what the type parameters of a record stand for.
+    private static Object read(Object cell, Type type, Map<Type, Type> known) throws Exception {
+        while (!(type instanceof Class || type instanceof ParameterizedType || type instanceof GenericArrayType))
+            type = known.containsKey(type) ? known.get(type) : type instanceof WildcardType ? ((WildcardType) type).getUpperBounds()[0]
+                    : ((TypeVariable<?>) type).getBounds()[0];
+        Class<?> raw = type instanceof ParameterizedType ? (Class<?>) ((ParameterizedType) type).getRawType()
+                : type instanceof Class ? (Class<?>) type : Object.class;
+        Type[] inner = type instanceof ParameterizedType ? ((ParameterizedType) type).getActualTypeArguments() : new Type[] {Object.class, Object.class};
+        if (raw == Optional.class) return Optional.ofNullable(read(cell, inner[0], known));
+        if (raw == Object.class || cell == null && !raw.isPrimitive()) return cell;
+        try {
+            if (cell instanceof BigDecimal) {
+                BigDecimal number = (BigDecimal) cell;
+                if (raw == long.class || raw == Long.class) return number.longValueExact();
+                if (raw == int.class || raw == Integer.class) return number.intValueExact();
+                if (raw == short.class || raw == Short.class) return number.shortValueExact();
+                if (raw == byte.class || raw == Byte.class) return number.byteValueExact();
+                if (raw == double.class || raw == Double.class || raw == float.class || raw == Float.class) {
+                    boolean wide = raw == double.class || raw == Double.class;
+                    double near = wide ? number.doubleValue() : number.floatValue();
+                    // Only a fraction may become the nearest float.
+                    if (Double.isInfinite(near) || number.stripTrailingZeros().scale() <= 0 && new BigDecimal(near).compareTo(number) != 0)
+                        throw refused(cell, type);
+                    if (wide) return near;
+                    return (float) near;
+                }
+                if (raw == BigInteger.class) return number.toBigIntegerExact();
+                if (raw.isInstance(number)) return number;
+            }
+        } catch (ArithmeticException e) {
+            throw refused(cell, type);
+        }
+        if (cell instanceof Boolean && (raw == boolean.class || raw == Boolean.class)) return cell;
+        if (cell instanceof String) {
+            String text = (String) cell;
+            if (raw.isInstance(text)) return text;
+            if ((raw == char.class || raw == Character.class) && text.length() == 1) return text.charAt(0);
+            if (raw.isEnum())
+                for (Object choice : raw.getEnumConstants()) if (((Enum<?>) choice).name().equals(text)) return choice;
+        }
+        if (raw.isEnum()) throw refused(cell, type);
+        if (cell instanceof List) {
+            List<Object> items = new ArrayList<>();
+            Type item = raw.isArray() ? type instanceof GenericArrayType ? ((GenericArrayType) type).getGenericComponentType()
+                    : raw.getComponentType() : inner[0];
+            for (Object one : (List<?>) cell) items.add(read(one, item, known));
+            if (raw.isArray()) {
+                Object array = Array.newInstance(raw.getComponentType(), items.size());
+                for (int i = 0; i < items.size(); i++) Array.set(array, i, items.get(i));
+                return array;
+            }
+            if (raw.isInstance(items)) return items;
+            Set<Object> set = new LinkedHashSet<>(items);
+            if (raw.isInstance(set) && set.size() == items.size()) return set;
+        }
+        if (cell instanceof Map) {
+            Map<Object, Object> result = new LinkedHashMap<>();
+            if (raw.isAssignableFrom(LinkedHashMap.class)) {
+                for (Map.Entry<?, ?> e : ((Map<?, ?>) cell).entrySet())
+                    result.put(key((String) e.getKey(), inner[0], known), read(e.getValue(), inner[1], known));
+                if (result.size() != ((Map<?, ?>) cell).size()) throw refused(cell, type);
+                return result;
+            }
+            if (!raw.isInterface() && !raw.getName().startsWith("java.")) {
+                Map<Type, Type> named = new HashMap<>(known);
+                for (int i = 0; i < raw.getTypeParameters().length && type instanceof ParameterizedType; i++)
+                    named.put(raw.getTypeParameters()[i], inner[i]);
+                return object((Map<?, ?>) cell, raw, named);
+            }
+        }
+        // Java's own number types would read text, and its text types a number.
+        if (cell instanceof String && !Set.of(Boolean.class, Character.class).contains(raw) && !(raw.getName().startsWith("java.") && Number.class.isAssignableFrom(raw))
+                || cell instanceof BigDecimal && !raw.getName().startsWith("java.")) {
+            // A type of the application's own reads its text through its usual parser.
+            String text = cell instanceof BigDecimal ? ((BigDecimal) cell).toPlainString() : (String) cell;
+            try {
+                for (String name : new String[] {"parse", "fromString", "valueOf", "of"})
+                    for (Class<?> kind : new Class<?>[] {String.class, CharSequence.class})
+                        for (Method m : methods(raw, name, 1))
+                            if (Modifier.isStatic(m.getModifiers()) && m.getParameterTypes()[0] == kind && raw.isAssignableFrom(m.getReturnType()))
+                                return m.invoke(null, text);
+                for (Constructor<?> c : raw.getDeclaredConstructors())
+                    if (c.getParameterCount() == 1 && c.getParameterTypes()[0] == String.class && !Modifier.isPrivate(c.getModifiers())
+                            && !Modifier.isAbstract(raw.getModifiers())) {
+                        c.setAccessible(true);
+                        return c.newInstance(text);
+                    }
+            } catch (InvocationTargetException e) {
+                throw new IllegalArgumentException("Proof Harness cannot pass " + cell + " as " + type.getTypeName(), e.getCause());
+            }
+        }
+        throw refused(cell, type);
+    }
+
+    private static IllegalArgumentException refused(Object cell, Type type) {
+        return new IllegalArgumentException("Proof Harness cannot pass " + cell + " as " + type.getTypeName());
+    }
+
+    // JSON writes every key as text.
+    private static Object key(String text, Type type, Map<Type, Type> known) throws Exception {
+        Type kind = known.getOrDefault(type, type);
+        if (!(kind instanceof Class && Number.class.isAssignableFrom((Class<?>) kind))) return read(text, kind, known);
+        if (!text.matches("-?(0|[1-9][0-9]*)([.][0-9]+)?")) throw refused(text, type);
+        return read(new BigDecimal(text), kind, known);
+    }
+
+    // A record, or a class whose constructor takes exactly its fields in order, such as a Kotlin data class.
+    private static Object object(Map<?, ?> cell, Class<?> type, Map<Type, Type> known) throws Exception {
+        List<Field> fields = new ArrayList<>();
+        for (Field field : type.getDeclaredFields())
+            if (!Modifier.isStatic(field.getModifiers()) && !field.isSynthetic()) fields.add(field);
+        Constructor<?> maker = type.getDeclaredConstructor(fields.stream().map(Field::getType).toArray(Class<?>[]::new));
+        Set<Object> unread = new HashSet<>(cell.keySet());
+        Object[] values = new Object[fields.size()];
+        for (int i = 0; i < values.length; i++) {
+            String name = fields.get(i).getName();
+            unread.remove(name);
+            values[i] = read(cell.get(name), fields.get(i).getGenericType(), known);
+        }
+        if (!unread.isEmpty()) throw new IllegalArgumentException(type.getSimpleName() + " has no field " + unread);
+        maker.setAccessible(true);
+        return maker.newInstance(values);
+    }
+
+    private static final class Parser {
+        private final String text;
+        private int at;
+
+        Parser(String text) { this.text = text; }
+
+        Object whole() {
+            Object value = value();
+            if (peek() != 0) throw bad();
+            return value;
+        }
+
+        private IllegalArgumentException bad() { return new IllegalArgumentException("invalid JSON at " + at); }
+
+        private char peek() {
+            while (at < text.length() && text.charAt(at) <= ' ') at++;
+            return at < text.length() ? text.charAt(at) : 0;
+        }
+
+        private boolean eat(char c) {
+            boolean found = peek() == c;
+            if (found) at++;
+            return found;
+        }
+
+        private Object value() {
+            if (eat('[')) {
+                List<Object> items = new ArrayList<>();
+                if (!eat(']')) {
+                    do items.add(value()); while (eat(','));
+                    if (!eat(']')) throw bad();
+                }
+                return items;
+            }
+            if (eat('{')) {
+                Map<String, Object> items = new LinkedHashMap<>();
+                if (!eat('}')) {
+                    do {
+                        String name = string();
+                        if (!eat(':')) throw bad();
+                        items.put(name, value());
+                    } while (eat(','));
+                    if (!eat('}')) throw bad();
+                }
+                return items;
+            }
+            if (peek() == '"') return string();
+            int start = at;
+            while (at < text.length() && ",]} \t\r\n".indexOf(text.charAt(at)) < 0) at++;
+            String word = text.substring(start, at);
+            switch (word) {
+                case "null": return null;
+                case "true": return true;
+                case "false": return false;
+                default: return new BigDecimal(word);
+            }
+        }
+
+        private String string() {
+            if (!eat('"')) throw bad();
+            StringBuilder result = new StringBuilder();
+            for (char c; (c = text.charAt(at++)) != '"';) {
+                if (c == '\\') {
+                    c = text.charAt(at++);
+                    int plain = "nrtbf".indexOf(c);
+                    if (plain >= 0) c = "\n\r\t\b\f".charAt(plain);
+                    else if (c == 'u') {
+                        c = (char) Integer.parseInt(text.substring(at, at + 4), 16);
+                        at += 4;
+                    }
+                }
+                result.append(c);
+            }
+            return result.toString();
+        }
+    }
+
+    private static void write(StringBuilder out, Object value, int depth) {
+        if (value instanceof String) {
+            out.append('"');
+            String text = (String) value;
+            for (int i = 0; i < text.length(); i++) {
+                char c = text.charAt(i);
+                boolean pair = Character.isHighSurrogate(c) && i + 1 < text.length() && Character.isLowSurrogate(text.charAt(i + 1));
+                if (c == '"' || c == '\\') out.append('\\').append(c);
+                else if (pair) out.append(c).append(text.charAt(++i));
+                else if (c < ' ') out.append(String.format("\\u%04x", (int) c));
+                else if (Character.isSurrogate(c)) out.append('?'); // Only an error's message gets here.
+                else out.append(c);
+            }
+            out.append('"');
+        } else if (value instanceof List || value instanceof Map) {
+            boolean list = value instanceof List;
+            String gap = "";
+            out.append(list ? '[' : '{');
+            for (Object item : list ? (List<?>) value : ((Map<?, ?>) value).entrySet()) {
+                out.append(gap);
+                gap = ",";
+                if (!list) {
+                    write(out, ((Map.Entry<?, ?>) item).getKey(), depth + 1);
+                    out.append(':');
+                    item = ((Map.Entry<?, ?>) item).getValue();
+                }
+                write(out, item, depth + 1);
+            }
+            out.append(list ? ']' : '}');
+        } else out.append(value instanceof BigDecimal ? ((BigDecimal) value).toPlainString() : String.valueOf(value));
+    }
+
+    private static void write(ByteBuffer buffer, long value) {
+        buffer.putLong(value);
+    }
+
+    private static void write(ByteBuffer buffer, long[] values) throws IOException {
+        if (values.length == 1) throw new IOException("Expected a number, not a list of one");
+        for (long v : values) buffer.putLong(v);
+    }
+
+    private static void read(InputStream in, byte[] bytes, int offset, int size) throws IOException {
+        if (in.readNBytes(bytes, offset, size) != size) throw new EOFException("Truncated Proof Harness frame");
+    }
+
+    private static ByteBuffer buffer(int size) {
+        return ByteBuffer.allocate(size).order(ByteOrder.LITTLE_ENDIAN);
+    }
+
+    private static void serve(InputStream in, OutputStream out, int width, Call call) throws Exception {
+        ByteBuffer header = buffer(24), request = buffer(0), reply = buffer(0);
+        long[] row = new long[width];
+        int outputs = 0;
+        for (int first; (first = in.read()) != -1;) {
+            header.put(0, (byte) first);
+            read(in, header.array(), 1, 23);
+            int count = header.getInt(4), ni = header.getInt(8), no = header.getInt(12);
+            if (header.getInt(0) != 0x31494652 || count < 0 || count > 65536 || ni != row.length ||
+                    no < 1 || no > 256 || (outputs != 0 && outputs != no)) {
+                throw new IOException("Invalid Proof Harness request");
+            }
+            outputs = no;
+            int inputSize = count * (ni + 1) * 8, outputSize = 24 + count * (no + 1) * 8;
+            if (inputSize > request.capacity()) request = buffer(inputSize);
+            if (outputSize > reply.capacity()) reply = buffer(outputSize);
+            request.clear();
+            reply.clear();
+            read(in, request.array(), 0, inputSize);
+            reply.put(header.array()).put(2, (byte) 'O');
+            for (int i = 0; i < count; i++) {
+                reply.putLong(request.getLong());
+                for (int j = 0; j < ni; j++) row[j] = request.getLong();
+                int end = reply.position() + no * 8;
+                call.run(row, reply);
+                if (reply.position() != end) throw new IOException("Wrong Proof Harness observation count");
+            }
+            out.write(reply.array(), 0, outputSize);
+            out.flush();
+        }
+    }
+}

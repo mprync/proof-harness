@@ -1,0 +1,8 @@
+{
+  "covers": "an application that keeps its data in one JSON file",
+  "runs": [
+    {"name": "correct", "command": ["prove", "savings.rf", "--http", "savings.json", "python3", "app.py"], "expect": {"status": "pass", "rows": 126}},
+    {"name": "simple interest twice", "edit": {"app.py": ["cents * int(sys.argv[1])", "cents * 2 * int(sys.argv[1])"]},
+     "command": ["prove", "savings.rf", "--http", "savings.json", "python3", "app.py"], "expect": {"status": "fail"}, "because": "stored"}
+  ]
+}

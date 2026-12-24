@@ -1,0 +1,11 @@
+{
+  "covers": "Rust code called through a development hook",
+  "needs": ["rust"],
+  "folder": "examples/price",
+  "inputs": ["agent/hooks.py", "agent/hook.*.in"],
+  "runs": [
+    {"name": "correct", "command": ["prove", "price.rf", "--hook", "main.rs:total"], "expect": {"status": "pass", "rows": 1001}},
+    {"name": "planted", "edit": {"main.rs": ["subtotal + 7", "subtotal + 8"]},
+     "command": ["prove", "price.rf", "--hook", "main.rs:total"], "expect": {"status": "fail"}, "because": "total"}
+  ]
+}

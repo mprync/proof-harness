@@ -1,0 +1,86 @@
+    // Two callers at once on one object. threads.c.in runs them.
+    mod threads {
+        use super::{keep, parse, Json, KEPT};
+        use std::ffi::{c_char, c_void, CStr, CString};
+        use std::sync::atomic::{AtomicPtr, Ordering::SeqCst};
+        use std::sync::Mutex;
+
+        type Make = extern "C" fn(*mut c_char) -> *mut c_void;
+        type Run = extern "C" fn(*mut c_void, *mut c_char) -> *mut c_char;
+
+        extern "C" {
+            fn rf_library_run(row: *const c_char, make: Make, run: Run, drop: extern "C" fn(*mut c_void)) -> *mut c_char;
+            fn rf_library_begin();
+            fn rf_library_end();
+            fn rf_library_alone(action: *const c_char);
+            fn strdup(text: *const c_char) -> *mut c_char;
+            fn free(text: *mut c_void);
+        }
+
+        pub fn begin() {
+            unsafe { rf_library_begin() }
+        }
+
+        pub fn end() {
+            unsafe { rf_library_end() }
+        }
+
+        /// Another caller may change the object before anything is read from it.
+        pub fn alone(action: &str) {
+            unsafe { rf_library_alone(c(action).as_ptr()) }
+        }
+
+        fn c(text: &str) -> CString {
+            CString::new(text).unwrap_or_else(|_| super::stop("a text with a zero byte"))
+        }
+
+        // What an object may still refer to, from either thread.
+        struct Owed(Vec<Box<dyn FnOnce()>>);
+        // SAFETY: only Json and plain copies of it are kept, and nobody else holds them any more.
+        unsafe impl Send for Owed {}
+        static OWED: Mutex<Owed> = Mutex::new(Owed(Vec::new()));
+        static APPLICATION: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+
+        /// Lets the values of a call live as long as the object.
+        fn given<'a, T>(text: *const c_char, call: impl FnOnce(&'a Json) -> T) -> T {
+            let text = unsafe { CStr::from_ptr(text) }.to_str().expect("JSON is UTF-8");
+            let result = call(keep(parse(text)));
+            OWED.lock().unwrap().0.append(&mut KEPT.take());
+            result
+        }
+
+        extern "C" fn make<'a, T, M: Fn(&'a Json) -> T, R>(inputs: *mut c_char) -> *mut c_void {
+            let (make, _) = unsafe { &*(APPLICATION.load(SeqCst) as *const (M, R)) };
+            let inputs = unsafe { CStr::from_ptr(inputs) }.to_str().expect("JSON is UTF-8");
+            let inputs = c(&format!("[{}]", inputs.trim_end_matches(',')));
+            Box::into_raw(Box::new(given(inputs.as_ptr(), make))) as *mut c_void
+        }
+
+        extern "C" fn run<'a, T, M, R: Fn(&T, &'a Json) -> Json>(owner: *mut c_void, steps: *mut c_char) -> *mut c_char {
+            let (_, run) = unsafe { &*(APPLICATION.load(SeqCst) as *const (M, R)) };
+            let reply = given(steps, |steps| run(unsafe { &*(owner as *const T) }, steps));
+            unsafe { strdup(c(&reply.to_string()).as_ptr()) }
+        }
+
+        extern "C" fn end_of<T>(owner: *mut c_void) {
+            drop(unsafe { Box::from_raw(owner as *mut T) });
+            let owed = std::mem::take(&mut OWED.lock().unwrap().0);
+            owed.into_iter().for_each(|free| free());
+        }
+
+        /// One object for both sequences of a row, or for its only one.
+        pub fn together<'a, T: Send + Sync, M: Fn(&'a Json) -> T, R: Fn(&T, &'a Json) -> Json>(row: &'a Json, first: M, then: R) -> Json {
+            // A caller that never ends may still use these.
+            let application: &(M, R) = Box::leak(Box::new((first, then)));
+            APPLICATION.store(application as *const (M, R) as *mut c_void, SeqCst);
+            let reply = unsafe { rf_library_run(c(&row.to_string()).as_ptr(), make::<T, M, R>, run::<T, M, R>, end_of::<T>) };
+            if reply.is_null() {
+                let (steps, inputs) = row.list().split_last().unwrap();
+                return application.1(&application.0(keep(Json::List(inputs.to_vec()))), steps);
+            }
+            let shown = parse(unsafe { CStr::from_ptr(reply) }.to_str().expect("JSON is UTF-8"));
+            unsafe { free(reply as *mut c_void) };
+            shown
+        }
+    }
+    pub use threads::{alone, together};

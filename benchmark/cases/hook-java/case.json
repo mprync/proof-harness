@@ -1,0 +1,11 @@
+{
+  "covers": "Java code called through a development hook",
+  "needs": ["java"],
+  "folder": "examples/price",
+  "inputs": ["agent/hooks.py", "agent/hook.*.in"],
+  "runs": [
+    {"name": "correct", "command": ["prove", "price.rf", "--hook", "native/Shop.java:pricing:total"], "expect": {"status": "pass", "rows": 1001}},
+    {"name": "planted", "edit": {"native/Shop.java": ["subtotal + fee", "subtotal - fee"]},
+     "command": ["prove", "price.rf", "--hook", "native/Shop.java:pricing:total"], "expect": {"status": "fail"}, "because": "total"}
+  ]
+}

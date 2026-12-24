@@ -1,0 +1,22 @@
+{
+  "needs": ["node"],
+  "service": {"kind": "smtp", "on": "MAIL /ann@example.org", "client": ["python3", "client.py", "{address}", "{text}"]},
+  "step": {
+    "kind": "mail",
+    "app": ["python3", "echo.py"],
+    "steps": [
+      {"do": {"mail": {"from": "ann@example.org", "to": ["desk@example.org"], "subject": "Ångström; 'x' =?", "text": ".\n..two"}}, "take": "",
+       "value": {"code": 250, "text": "Ångström; 'x' =?"}},
+      {"do": {"mail": {"from": "ann@example.org", "to": ["nobody@example.org"]}}, "take": "/code", "value": 550}
+    ]
+  },
+  "database": {
+    "scenario": {"engine": "maildir"},
+    "write": ["fill", "Kept", [{"from": "ann@example.org", "to": "desk@example.org", "subject": "one", "text": "$0"}]],
+    "read": "Kept",
+    "take": "/0/text",
+    "values": ["Ångström; 'x'", ".\n\n.. two \n"],
+    "cannot": ["decimal", "integer", "null"],
+    "wrong": ["fill", "../else", []]
+  }
+}

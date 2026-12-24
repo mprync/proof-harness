@@ -1,0 +1,18 @@
+{
+  "covers": "Redis: private keys for each run and every order of two requests",
+  "needs": ["python", "docker:redis:8-alpine"],
+  "inputs": ["agent/databases.py", "agent/together.py", "agent/db_store.py", "agent/db_redis.py", "benchmark/apps/stores"],
+  "runs": [
+    {"name": "correct", "command": ["prove", "proof.json"], "expect": {"status": "pass", "rows": 8}},
+    {"name": "a refused command is told", "edit": {"bank.py": ["    while True:\n", "    try:\n        db.command(\"FLUSHALL\")\n    except ValueError:\n        pass\n    while True:\n"], "withdraw.rf": ["100..101", "101..101"]},
+     "command": ["prove", "proof.json"], "expect": {"status": "pass", "notes": {"BANK-WITHDRAW": ["Redis refused what the application tried outside its prefix or on the whole server: command flushall. Its own server may allow this"]}}},
+    {"name": "read, change and write", "edit": {"bank.py": ["        db.command(\"WATCH\", KEY)\n", ""], "withdraw.rf": ["100..101", "101..101"]},
+     "command": ["prove", "proof.json"], "expect": {"status": "fail"}, "because": "balance"},
+    {"name": "a cent is lost", "edit": {"bank.py": ["balance - amount)\n", "balance - amount - 1)\n"], "withdraw.rf": ["100..101", "101..101"]},
+     "command": ["prove", "proof.json"], "expect": {"status": "fail"}, "because": "balance"},
+    {"name": "a balance that expires", "edit": {"bank.py": ["balance - amount)\n", "balance - amount, \"EX\", 100)\n"], "withdraw.rf": ["100..101", "101..101"]},
+     "command": ["prove", "proof.json"], "expect": {"status": "fail"}, "because": "expires_at"},
+    {"name": "a key outside the run", "edit": {"bank.py": ["NAME + \":balance\"", "\"balance\""], "withdraw.rf": ["100..101", "101..101"]},
+     "command": ["prove", "proof.json"], "expect": {"status": "fail"}, "because": "status"}
+  ]
+}

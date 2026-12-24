@@ -1,0 +1,18 @@
+{
+  "covers": "a program that receives, keeps and sends mail, with three parts of one plugin",
+  "runs": [
+    {"name": "correct", "command": ["prove", "desk.rf", "--http", "desk.json", "python3", "desk.py"], "expect": {"status": "pass", "rows": 18}},
+    {"name": "keeps the doubled dot", "edit": {"desk.py": ["line[1:] if line.startswith(b\".\") else line for line in lines", "line for line in lines"]},
+     "command": ["prove", "desk.rf", "--http", "desk.json", "python3", "desk.py"], "expect": {"status": "fail"}, "because": "inbox"},
+    {"name": "puts urgent mail with the rest", "edit": {"desk.py": ["box = box.get_folder(\"Urgent\")", "pass"]},
+     "command": ["prove", "desk.rf", "--http", "desk.json", "python3", "desk.py"], "expect": {"status": "fail"}, "because": "inbox"},
+    {"name": "confirms a mail that it refuses", "edit": {"desk.py": ["        return \"554 there", "        confirm(sender, letter)\n        return \"554 there"]},
+     "command": ["prove", "desk.rf", "--http", "desk.json", "python3", "desk.py"], "expect": {"status": "fail"}, "because": "confirmed"},
+    {"name": "writes to itself", "edit": {"desk.py": ["= \"desk@example.org\", sender", "= \"desk@example.org\", \"desk@example.org\""]},
+     "command": ["prove", "desk.rf", "--http", "desk.json", "python3", "desk.py"], "expect": {"status": "fail"}, "because": "confirmed"},
+    {"name": "confirms twice", "edit": {"desk.py": ["    confirm(sender, letter)\n    return \"250", "    confirm(sender, letter)\n    confirm(sender, letter)\n    return \"250"]},
+     "command": ["prove", "desk.rf", "--http", "desk.json", "python3", "desk.py"], "expect": {"status": "fail"}, "because": "confirmed"},
+    {"name": "says yes and keeps nothing", "edit": {"desk.py": ["    box.add(raw)\n", ""]},
+     "command": ["prove", "desk.rf", "--http", "desk.json", "python3", "desk.py"], "expect": {"status": "fail"}, "because": "inbox"}
+  ]
+}

@@ -1,0 +1,11 @@
+{
+  "covers": "Swift code called through a development hook",
+  "needs": ["swift"],
+  "folder": "examples/postage",
+  "inputs": ["agent/hooks.py", "agent/hook.*.in"],
+  "runs": [
+    {"name": "correct", "command": ["prove", "postage.rf", "--hook", "Postage.swift:postage"], "expect": {"status": "pass", "rows": 600}},
+    {"name": "planted", "edit": {"Postage.swift": [".bankers", ".plain"]},
+     "command": ["prove", "postage.rf", "--hook", "Postage.swift:postage"], "expect": {"status": "fail"}, "because": "price"}
+  ]
+}

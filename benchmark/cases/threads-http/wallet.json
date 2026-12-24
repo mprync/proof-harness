@@ -1,0 +1,13 @@
+{
+  "reuse": true,
+  "services": {"ledger": {"env": "LEDGER_URL", "replies": [{"on": "POST /*", "json": 0}]}},
+  "steps": [{"http": "POST /open", "json": "$0", "id": "opened"}],
+  "actions": {
+    "deposit": [{"http": "POST /deposit", "take": [""]}],
+    "withdraw": [{"http": "POST /withdraw", "take": [""], "error": "/code"}],
+    "save": [{"http": "POST /save", "take": [""], "error": "/code"}],
+    "ticket": [{"http": "POST /ticket", "take": [""]}],
+    "totals": [{"http": "GET /", "take": ["/0", "/1"]}],
+    "calls": [{"service": "ledger", "take": ["count"]}]
+  }
+}

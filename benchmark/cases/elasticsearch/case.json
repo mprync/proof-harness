@@ -1,0 +1,14 @@
+{
+  "covers": "Elasticsearch: private index names for each run and every order of two requests",
+  "needs": ["python", "docker:elasticsearch:9.2.0"],
+  "inputs": ["agent/databases.py", "agent/together.py", "agent/db_http.py", "agent/products/elasticsearch.json", "benchmark/apps/stores"],
+  "runs": [
+    {"name": "correct", "command": ["prove", "proof.json"], "expect": {"status": "pass", "rows": 8}},
+    {"name": "read, change and write", "edit": {"bank.py": ["?if_seq_no={found['_seq_no']}&if_primary_term={found['_primary_term']}\"", "\""], "withdraw.rf": ["100..101", "101..101"]},
+     "command": ["prove", "proof.json"], "expect": {"status": "fail"}, "because": "balance"},
+    {"name": "a cent is lost", "edit": {"bank.py": ["balance - amount}", "balance - amount - 1}"], "withdraw.rf": ["100..101", "101..101"]},
+     "command": ["prove", "proof.json"], "expect": {"status": "fail"}, "because": "balance"},
+    {"name": "a balance kept as text", "edit": {"bank.py": ["balance - amount}", "str(balance - amount)}"], "withdraw.rf": ["100..101", "101..101"]},
+     "command": ["prove", "proof.json"], "expect": {"status": "fail"}, "because": "balance"}
+  ]
+}

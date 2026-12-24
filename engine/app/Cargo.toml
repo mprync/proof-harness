@@ -1,0 +1,21 @@
+[package]
+name = "proof-harness"
+version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+edition.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+hex.workspace = true
+proof-harness-rules.workspace = true
+proof-harness-bridge.workspace = true
+proof-harness-load.workspace = true
+clap = { version="4",features=["derive"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+proof-harness-time.workspace = true

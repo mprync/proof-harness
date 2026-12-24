@@ -1,0 +1,42 @@
+{
+  "values": {
+    "when": "a function whose result follows from its arguments",
+    "rule": "# source: test tests/test_shop.py::test_fee\nflow fee\nin tier \"standard\" \"express\" \"\"\nin amount 0.00..2.50\nin gift bool\nfails tier == \"\" \"ValueError\"\nlet free = tier == \"standard\" && amount >= 2.00\nout label = if(free, \"Free\", \"Paid\")\nout fee = if(free, 0, round(amount * 0.125, 2)) + if(gift, 0.50, 0)",
+    "how": "--call shop.py:fee"
+  },
+  "text": {
+    "when": "text or lists",
+    "rule": "# source: document README.md:12\nflow tags\nin words list(0..3, \"red\" \"blue\" \"\")\nin sep text(1..1, \",;\")\nlet used = [w for w in words if w != \"\"]\nout joined = join(used, sep)",
+    "how": "--call tags.py:tags"
+  },
+  "table": {
+    "when": "odd values that no short rule describes. Say where the expected values come from",
+    "rule": "# source: test tests/test_slug.py::test_slug\nflow NAME\nin row {\"text\": \"A b\", \"want\": \"a-b\"} {\"text\": \" x \", \"want\": \"x\"}\nout slug = row.want",
+    "how": "--call proofs/NAME_adapter.py:NAME",
+    "adapters": {
+      ".py": "import pathlib, sys\nsys.path.insert(0, str(pathlib.Path(__file__).parent.parent))\nfrom MODULE import THING as product\n\n\ndef NAME(row):\n    return product(row[\"text\"])",
+      ".js": "import { THING as product } from \"../FILE\";\n\nexport function NAME(row) {\n  return product(row.text);\n}",
+      ".rb": "require_relative \"../FILE\"\n\ndef NAME(row)\n  THING(row[\"text\"])\nend",
+      ".php": "<?php\nrequire_once __DIR__ . \"/../FILE\";\n\nfunction NAME($row) {\n    return THING($row[\"text\"]);\n}"
+    }
+  },
+  "steps": {
+    "when": "an object that remembers. Its methods are called in every order",
+    "rule": "# source: person \"the owner of the ledger\"\nflow account\nin opening 0..2\nsteps 0..4\nstate balance = opening\ndo deposit amount 1..2\n  set balance = balance + amount\n  out balance = balance\ndo withdraw amount 1..3\n  fails amount > balance \"ValueError\"\n  set balance = balance - amount\n  out balance = balance",
+    "how": "--call account.py:Account"
+  },
+  "rust": {
+    "when": "odd values that no short rule describes. Say where the expected values come from. A file that needs the rest of its crate is called as `--hook Cargo.toml:CRATE:FUNCTION`",
+    "rule": "# source: test src/lib.rs::tests::slug_spaces\nflow NAME\nin row [\"A b\", \"a-b\"] [\" x \", \"x\"]\nout slug = row[1]",
+    "how": "--hook proofs/NAME.rs:NAME",
+    "adapters": {
+      ".rs": "#[path = \"../FILE\"]\nmod product;\n\npub fn NAME(row: Vec<String>) -> String {\n    product::THING(&row[0]).to_string()\n}"
+    }
+  },
+  "compiled": {
+    "when": "a function whose result follows from its arguments",
+    "rule": "# source: test tests/test_shop.py::test_fee\nflow fee\nin tier \"standard\" \"express\" \"\"\nin amount 0.00..2.50\nin gift bool\nfails tier == \"\" \"ValueError\"\nlet free = tier == \"standard\" && amount >= 2.00\nout label = if(free, \"Free\", \"Paid\")\nout fee = if(free, 0, round(amount * 0.125, 2)) + if(gift, 0.50, 0)",
+    "how": "--hook FILE:THING",
+    "more": "docs/hooks.md says how each language is called. A small function of your own that calls the product also goes in the proofs folder"
+  }
+}

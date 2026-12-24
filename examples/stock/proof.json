@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "global": [],
+  "flows": [{
+    "id": "STOCK-01", "contract": "stock.rf",
+    "worker": ["python3", "service.py"], "watch": [], "dependencies": [],
+    "call": {
+      "name": "Inventory", "new": ["$0"],
+      "take": [
+        ["reserve", "A", "$1"], "available",
+        ["reserve", "A", "$1"], "available",
+        ["reserve", "A", 102], "available",
+        [{"by": "$2", "methods": [null, "cancel", "ship"]}, "A"],
+        [{"by": "$2", "methods": [null, "cancel", "ship"]}, "A"],
+        "shipped", {"sum": "holds"}, "available", "revision"
+      ]
+    },
+    "count": 4096, "seed": 42
+  }]
+}

@@ -1,0 +1,9 @@
+{
+  "reuse": true,
+  "database": {"server": "$ENV:PROOF_HARNESS_SERVER", "schema": ["CREATE TABLE shows (id integer PRIMARY KEY, remaining integer NOT NULL, sold integer NOT NULL)"], "env": "DATABASE_URL"},
+  "reset": [["DELETE FROM shows"], ["INSERT INTO shows VALUES (1, ?, 0)", "$0"]],
+  "actions": {
+    "buy": [{"http": "POST /buy", "take": ["/number"], "error": "/code"}],
+    "totals": [{"read": "SELECT remaining, sold FROM shows"}]
+  }
+}

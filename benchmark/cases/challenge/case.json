@@ -1,0 +1,10 @@
+{
+  "covers": "Whether the rules would notice a bug: a full rule catches every one, a rule with a gap does not",
+  "needs": ["python"],
+  "inputs": ["agent/challenge.py", "agent/mutate.py"],
+  "runs": [
+    {"name": "every bug is noticed", "command": ["challenge", "fee.rf", "--call", "shop.py:fee"], "expect": {"status": "pass"}},
+    {"name": "a gap in the rule", "edit": {"fee.rf": ["0..6", "4..6"]},
+     "command": ["challenge", "fee.rf", "--call", "shop.py:fee"], "expect": {"status": "fail"}, "because": "amount > 3"}
+  ]
+}

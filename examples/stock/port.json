@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "global": [],
+  "shared": {
+    "checkpoint": true,
+    "watch": [], "dependencies": [], "count": 4096, "seed": 42,
+    "call": {
+      "name": "Inventory", "new": ["$0"],
+      "take": [
+        ["reserve", "A", "$1"], "available",
+        ["reserve", "A", "$1"], "available",
+        ["reserve", "A", 102], "available",
+        [{"by": "$2", "methods": [null, "cancel", "ship"]}, "A"],
+        [{"by": "$2", "methods": [null, "cancel", "ship"]}, "A"],
+        "shipped", {"sum": "holds"}, "available", "revision"
+      ]
+    }
+  },
+  "flows": [
+    {"id": "STOCK-01.py", "contract": "stock.rf", "worker": ["python3", "service.py"]},
+    {"id": "STOCK-01.js", "contract": "stock.rf", "worker": ["node", "js/inventory.mjs"], "trees": ["js"]}
+  ]
+}

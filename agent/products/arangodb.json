@@ -1,0 +1,13 @@
+{
+  "port": 8529,
+  "is": ["GET /_api/version", {"/body/server": "arango"}],
+  "place": "/_db/{name}",
+  "create": [["POST /_api/database", {"name": "{name}"}]],
+  "drop": [{"list": "GET /_api/database", "at": "/result", "do": "DELETE /_api/database/{item}"}],
+  "statement": ["POST /_api/cursor", {"query": "{statement}", "bindVars": "{values}"}],
+  "read": ["POST /_api/cursor", {"query": "{statement}", "bindVars": "{values}", "batchSize": 100000}],
+  "reads": "(?is)(?!.*\\b(INSERT|UPDATE|REPLACE|REMOVE|UPSERT)\\b).*",
+  "documents": "/result",
+  "wrong": {"/error": "true", "/hasMore": "true", "/*/error": "true"},
+  "several": "^POST \\S*_api/(import|batch)\\b"
+}

@@ -1,0 +1,10 @@
+{
+  "browser": {"name": "$0", "host": "shop.localhost"},
+  "steps": [
+    {"browser": "open", "path": "/", "take": ["cookie:session/sameSite"]},
+    {"browser": "fill", "label": "Amount", "value": "$1"},
+    {"browser": "click", "role": "button", "name": "Pay"},
+    {"browser": "see", "role": "status"},
+    {"http": "GET /paid", "take": [""]}
+  ]
+}

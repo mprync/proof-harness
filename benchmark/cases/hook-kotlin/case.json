@@ -1,0 +1,11 @@
+{
+  "covers": "Kotlin classes called through a development hook",
+  "needs": ["kotlin", "java"],
+  "inputs": ["agent/hooks.py", "agent/hook.*.in", "examples/postage/postage.rf"],
+  "build": ["python3", "-B", "build.py"],
+  "runs": [
+    {"name": "correct", "command": ["prove", "../../../examples/postage/postage.rf", "--hook", "classes,stdlib.jar:shop.PricesKt.postage"], "expect": {"status": "pass", "rows": 600}},
+    {"name": "wrong rounding", "edit": {"Prices.kt": ["RoundingMode.HALF_EVEN", "RoundingMode.HALF_UP"]},
+     "command": ["prove", "../../../examples/postage/postage.rf", "--hook", "classes,stdlib.jar:shop.PricesKt.postage"], "expect": {"status": "fail"}, "because": "price"}
+  ]
+}

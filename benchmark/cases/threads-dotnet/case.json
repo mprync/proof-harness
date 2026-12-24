@@ -1,0 +1,235 @@
+{
+  "covers": "Two callers at once on one .NET object, with locks and with async methods: many runs, each stopping a caller between two instructions",
+  "parts": 6,
+  "needs": [
+    "dotnet"
+  ],
+  "inputs": [
+    "agent/hooks.py",
+    "agent/hook.*.in",
+    "agent/threads.*.in",
+    "agent/points*.in",
+    "agent/project.py",
+    "benchmark/cases/threads-python/account.rf"
+  ],
+  "runs": [
+    {
+      "name": "correct",
+      "command": [
+        "prove",
+        "../threads-python/account.rf",
+        "--hook",
+        "Account.csproj:Bank.Account"
+      ],
+      "expect": {
+        "status": "pass",
+        "rows": 72,
+        "coverage": "sampled"
+      }
+    },
+    {
+      "name": "lost update",
+      "edit": {
+        "Account.cs": [
+          "_balance = next;",
+          "Monitor.Exit(_lock);\n            Monitor.Enter(_lock);\n            _balance = next;"
+        ]
+      },
+      "command": [
+        "prove",
+        "../threads-python/account.rf",
+        "--hook",
+        "Account.csproj:Bank.Account"
+      ],
+      "expect": {
+        "status": "fail"
+      },
+      "because": "\"balance\""
+    },
+    {
+      "name": "double spend",
+      "edit": {
+        "Account.cs": [
+          "_balance -= amount;",
+          "Monitor.Exit(_lock);\n            Monitor.Enter(_lock);\n            _balance -= amount;"
+        ]
+      },
+      "command": [
+        "prove",
+        "../threads-python/account.rf",
+        "--hook",
+        "Account.csproj:Bank.Account"
+      ],
+      "expect": {
+        "status": "fail"
+      },
+      "because": "withdraw"
+    },
+    {
+      "name": "torn read",
+      "edit": {
+        "Account.cs": [
+          "return (now, _saved);",
+          "Monitor.Exit(_lock);\n            Monitor.Enter(_lock);\n            return (now, _saved);"
+        ]
+      },
+      "command": [
+        "prove",
+        "../threads-python/account.rf",
+        "--hook",
+        "Account.csproj:Bank.Account"
+      ],
+      "expect": {
+        "status": "fail"
+      },
+      "because": "totals"
+    },
+    {
+      "name": "unsafe lazy start of what every account uses",
+      "edit": {
+        "Account.cs": [
+          "lock (s_other)  // Only one counter.\n        {",
+          "{"
+        ]
+      },
+      "command": [
+        "prove",
+        "../threads-python/account.rf",
+        "--hook",
+        "Account.csproj:Bank.Account"
+      ],
+      "expect": {
+        "status": "fail"
+      },
+      "because": "for the first time in this process"
+    },
+    {
+      "name": "two atomic steps instead of one",
+      "edit": {
+        "Account.cs": [
+          "return Interlocked.Increment(ref s_counter[0]);",
+          "int next = Volatile.Read(ref s_counter[0]) + 1;\n        Volatile.Write(ref s_counter[0], next);\n        return next;"
+        ]
+      },
+      "command": [
+        "prove",
+        "../threads-python/account.rf",
+        "--hook",
+        "Account.csproj:Bank.Account"
+      ],
+      "expect": {
+        "status": "fail"
+      },
+      "because": "ticket"
+    },
+    {
+      "name": "unguarded read and write in one line",
+      "edit": {
+        "Account.cs": [
+          "        lock (_lock)\n        {\n            int next = _balance + 1;\n            _balance = next;\n            return next;\n        }",
+          "        return ++_balance;"
+        ]
+      },
+      "command": [
+        "prove",
+        "../threads-python/account.rf",
+        "--hook",
+        "Account.csproj:Bank.Account"
+      ],
+      "expect": {
+        "status": "fail"
+      },
+      "because": "\"balance\""
+    },
+    {
+      "name": "deadlock",
+      "edit": {
+        "Account.cs": [
+          "            s_counter ??= new int[1];\n",
+          "            lock (_lock)\n            {\n                s_counter ??= new int[1];\n            }\n"
+        ]
+      },
+      "command": [
+        "prove",
+        "../threads-python/account.rf",
+        "--hook",
+        "Account.csproj:Bank.Account"
+      ],
+      "expect": {
+        "status": "fail"
+      },
+      "because": "deadlock: "
+    },
+    {
+      "name": "correct with await",
+      "command": [
+        "prove",
+        "../threads-python/account.rf",
+        "--hook",
+        "Account.csproj:Bank.Ledger"
+      ],
+      "expect": {
+        "status": "pass",
+        "rows": 72,
+        "coverage": "sampled"
+      }
+    },
+    {
+      "name": "lost update with await",
+      "edit": {
+        "Ledger.cs": [
+          "Alone(async () => { await Task.Yield(); return ++_balance; })",
+          "Task.Run(async () => { int now = _balance; await Task.Yield(); return _balance = now + 1; })"
+        ]
+      },
+      "command": [
+        "prove",
+        "../threads-python/account.rf",
+        "--hook",
+        "Account.csproj:Bank.Ledger"
+      ],
+      "expect": {
+        "status": "fail"
+      },
+      "because": "\"balance\""
+    },
+    {
+      "name": "double spend with await",
+      "edit": {
+        "Ledger.cs": [
+          "Alone(async () =>\n    {\n        if (amount",
+          "Task.Run(async () =>\n    {\n        if (amount"
+        ]
+      },
+      "command": [
+        "prove",
+        "../threads-python/account.rf",
+        "--hook",
+        "Account.csproj:Bank.Ledger"
+      ],
+      "expect": {
+        "status": "fail"
+      },
+      "because": "withdraw"
+    },
+    {
+      "name": "never released with await",
+      "edit": {
+        "Ledger.cs": [
+          "        try { return await work(); }\n        finally { _turn.Release(); }",
+          "        T done = await work();  // An error keeps the turn.\n        _turn.Release();\n        return done;"
+        ]
+      },
+      "command": [
+        "prove",
+        "../threads-python/account.rf",
+        "--hook",
+        "Account.csproj:Bank.Ledger"
+      ],
+      "expect": {
+        "status": "fail"
+      },
+      "because": "deadlock: "
+    }
+  ]
+}

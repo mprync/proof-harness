@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "global": [],
+  "flows": [{
+    "id": "SHOP-SETTLE", "contract": "settle.rf", "scenario": "settle.json", "worker": ["python3", "settle.py"],
+    "dependencies": ["duckdb.sh"], "watch": [], "count": 8, "seed": 42
+  }]
+}

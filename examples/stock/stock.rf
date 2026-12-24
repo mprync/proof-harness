@@ -1,0 +1,30 @@
+# STOCK-01. Reserve the same order twice in a fresh single-product bin.
+flow stock
+in opening 0..100 0 1 8 100
+in units -1..101 -1 0 1 3 8 100 101
+in action 0..2 0 1 2
+
+# A reservation is all or nothing. A retry returns the original quantity.
+out reserved = if(units > 0 && units <= opening, units, 0)
+out after_reserve = opening - reserved
+out retried = reserved
+out after_retry = after_reserve
+# The same order for another quantity is refused and moves nothing.
+out conflicting = 0
+out after_conflict = after_reserve
+# 0 keeps the hold. 1 cancels it. 2 ships it. Repeat any cancel or ship.
+out processed = if(action == 0, 0, reserved)
+out repeated = 0
+
+out shipped = if(action == 2, processed, 0)
+out held = reserved - processed
+# All opening units must be available, held or shipped.
+out available = opening - held - shipped
+# Only stock movements advance the revision.
+out revision = (reserved > 0) + (processed > 0)
+
+case 8 3 0
+case 8 3 1
+case 3 3 2
+case 3 4 2
+case 2 0 1

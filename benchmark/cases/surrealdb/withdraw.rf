@@ -1,0 +1,9 @@
+# A withdrawal never takes more than there is, and only a refused one leaves a trace.
+flow withdraw
+in opening 5..6
+in amount 5..7
+let enough = amount <= opening
+out exit = 0
+out balance = if(enough, opening - amount, opening)
+out owner = "Zoë"
+out refused = if(enough, null, amount)

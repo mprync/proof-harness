@@ -1,0 +1,11 @@
+# Two customers after each other. From 100 cents the till adds a twentieth.
+flow till
+in first "0" "60" "200"
+in second "0" "99" "100" "119" "120"
+let one = if(first == "200", 210, if(first == "60", 60, 0))
+let two = if(second == "120", 126, if(second == "119", 124, if(second == "100", 105, if(second == "99", 99, 0))))
+out title = "Corner shop"
+out one_due = if(one == 0, "Nothing to pay", "Due " + text(one))
+out two_due = if(two == 0, "Nothing to pay", "Due " + text(two))
+out sold = "Sold " + text(one + two)
+out exit = if(one + two == 0, 4, 0)

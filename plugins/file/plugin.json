@@ -1,0 +1,9 @@
+{
+  "name": "file",
+  "version": "1.0.0",
+  "contract": 1,
+  "run": ["python3", "folder.py"],
+  "parts": {
+    "step": {"kinds": ["file"], "take": ["text"], "can": ["look", "reads", "exact", "repeat"]}
+  }
+}

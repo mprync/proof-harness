@@ -1,0 +1,19 @@
+{
+  "database": {
+    "engine": "command",
+    "create": ["sh", "-c", "echo \"CREATE DATABASE 'localhost:/tmp/{name}.fdb' DEFAULT CHARACTER SET UTF8;\" | sh isql.sh"],
+    "run": ["sh", "isql.sh", "localhost:/tmp/{name}.fdb"],
+    "read": ["sh", "isql.sh", "localhost:/tmp/{name}.fdb"],
+    "drop": ["sh", "-c", "echo 'DROP DATABASE;' | sh isql.sh localhost:/tmp/{name}.fdb"],
+    "schema": ["schema.sql"],
+    "env": {"BANK": "localhost:/tmp/{name}.fdb"}
+  },
+  "reset": [
+    ["INSERT INTO account VALUES (1, ?)", "$0"]
+  ],
+  "steps": [
+    {"run": ["{app}", "$1"], "take": ["exit"]},
+    {"read": "SET HEADING OFF; SELECT '{\"balance\":' || balance || ',\"entries\":' || (SELECT count(*) FROM entry) || ',\"paid\":' || COALESCE((SELECT sum(amount) FROM entry), 'null') || '}' FROM account",
+     "take": ["/balance", "/entries", "/paid"]}
+  ]
+}

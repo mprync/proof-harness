@@ -1,0 +1,13 @@
+{
+  "name": "line",
+  "version": "1.0.0",
+  "contract": 1,
+  "run": ["python3", "line.py"],
+  "parts": {
+    "service": {
+      "kinds": ["line"],
+      "status": {"usual": 0, "least": 0, "most": 1, "unexpected": 1},
+      "can": ["text", "drop"]
+    }
+  }
+}

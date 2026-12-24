@@ -1,0 +1,17 @@
+{
+  "covers": "A command that reads the clock, asks another service and writes a file",
+  "needs": ["python"],
+  "folder": "examples/quote",
+  "inputs": ["agent/services.py", "agent/clock.py", "plugins/http"],
+  "runs": [
+    {"name": "correct", "command": ["prove", "quote.rf", "--http", "steps.json", "python3", "quote.py"], "expect": {"status": "pass", "rows": 80}},
+    {"name": "only Sunday is a weekend", "edit": {"quote.py": ["today.weekday() >= 5", "today.weekday() > 5"], "quote.rf": ["0..4", "1..1"]},
+     "command": ["prove", "quote.rf", "--http", "steps.json", "python3", "quote.py"], "expect": {"status": "fail"}, "because": "total"},
+    {"name": "asks the service twice", "edit": {"quote.py": ["        rate, estimate = json.load(reply)[\"rate\"], False", "        rate, estimate = json.load(reply)[\"rate\"], False\n    urlopen(f\"{os.environ['RATES_URL']}/rates/{currency}\", timeout=5).close()"], "quote.rf": ["0..4", "1..1"]},
+     "command": ["prove", "quote.rf", "--http", "steps.json", "python3", "quote.py"], "expect": {"status": "fail"}, "because": "requests"},
+    {"name": "asks for the wrong currency", "edit": {"quote.py": ["/rates/{currency}\"", "/rates/EUR\""], "quote.rf": ["0..4", "1..1"]},
+     "command": ["prove", "quote.rf", "--http", "steps.json", "python3", "quote.py"], "expect": {"status": "fail"}, "because": "path"},
+    {"name": "hides that the service was down", "edit": {"quote.py": ["rate, estimate = 4, True", "rate, estimate = 4, False"], "quote.rf": ["0..4", "1..1"]},
+     "command": ["prove", "quote.rf", "--http", "steps.json", "python3", "quote.py"], "expect": {"status": "fail"}, "because": "estimate"}
+  ]
+}

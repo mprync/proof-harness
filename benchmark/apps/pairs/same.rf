@@ -1,0 +1,3 @@
+flow same
+in n 0..59
+out y = n
