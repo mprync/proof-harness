@@ -449,7 +449,7 @@ def half(side: Side, price):
         self.app.write_text("import os, time\nopen(f'pid{os.getpid()}', 'w').close()\n"
                             "def half(n):\n time.sleep(0.002)\n return n\n")
         receipts = set()
-        for jobs, shared in ((1, False), (4, True), (None, True)):
+        for jobs, shared in ((1, False), (4, True), (None, os.cpu_count() * 3 // 4 > 1)):  # It leaves a quarter of the processors.
             with self.subTest(jobs):
                 flow = dict(self.flow) if jobs is None else dict(self.flow, jobs=jobs)
                 report = self.prove(self.project(flow))["reports"]["F0"]
