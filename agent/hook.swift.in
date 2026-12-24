@@ -53,7 +53,7 @@ struct ProofHarnessParser {
         at += 1
         let inner = bytes[start..<at - 1]
         if !inner.contains(UInt8(ascii: "\\")) { return String(decoding: inner, as: UTF8.self) }
-        let whole = Data("[\"".utf8) + inner + Data("\"]".utf8)
+        let whole = Data("[\"".utf8) + Data(inner) + Data("\"]".utf8)
         guard let texts = try? JSONSerialization.jsonObject(with: whole) as? [String] else { wrong() }
         return texts[0]
     }
@@ -403,7 +403,7 @@ func proofHarnessNative(_ object: AnyObject) -> Any? {
         return number.int64Value
     case let text as NSString: return text as String
     case let items as NSArray: return items as [AnyObject]
-    case let items as NSSet: return items as Set<NSObject>
+    case let items as NSSet: return items as? Set<NSObject>
     case let fields as NSDictionary: return fields as? [NSObject: AnyObject]
     case is NSNull: return Optional<Int>.none as Any
     default: return nil
