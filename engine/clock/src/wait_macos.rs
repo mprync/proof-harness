@@ -212,8 +212,8 @@ unsafe fn timer<E: Event>(page: &Page, queue: i64, mut event: E, flags: c_uint) 
     keep_timer(page, E::KIND, left, 0, same, |slot| {
         slot.at[0].store(queue, Relaxed);
         slot.at[1].store(flags.into(), Relaxed);
-        for index in 0..size_of::<E>() / 8 {
-            slot.data[index].store(*bytes.add(index), Relaxed);
+        for (index, word) in slot.data.iter().enumerate().take(size_of::<E>() / 8) {
+            word.store(*bytes.add(index), Relaxed);
         }
     });
     event
