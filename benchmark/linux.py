@@ -41,7 +41,7 @@ LANGUAGES = "agent/test_late_languages.py", "agent/test_threads_languages.py"
 TESTS = (*OWN, *TRACED, "benchmark/test_keeper.py", *(f"agent/test_{name}.py" for name in (
     "beside", "call", "callers", "cancel", "challenge", "checkpoint", "http", "kept", "load", "object", "once", "project", "prove",
     "python_reload", "replay", "rich", "schedules", "shared", "state", "threads", "together", "values")))
-LEFT_OUT = re.compile("requires (Go|a JDK|Java|Kotlin|Swift|rustc|Rust|Cargo|.NET SDK|macOS)|only macOS|Go and clang|this Ruby has BigDecimal")
+LEFT_OUT = re.compile("requires (Go|a JDK|Java|Kotlin|Swift|rustc|Rust|Cargo|.NET SDK|macOS)|only macOS|Go and clang|this Ruby has BigDecimal|Apple's emulator")
 
 
 @dataclass(frozen=True)

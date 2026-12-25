@@ -25,7 +25,7 @@ jobs:
       matrix:
         include:
           - os: ubuntu-24.04
-            parts: --only 'cargo *' --only 'check*' --only 'benchmark.test_gate*'
+            parts: --only 'cargo *' --only 'check*' --only 'benchmark.test_gate*' --only 'test_memory.Quiet'
           # The macOS machines of GitHub count no instructions and wake a sleeper late, so what measures time is left out.
           - os: macos-15
             parts: --only 'cargo [!t]*' --only 'check_[!v]*' --only 'check_values.Typed*' --only 'benchmark.test_gate.[!S]*'

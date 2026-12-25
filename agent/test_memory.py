@@ -893,8 +893,12 @@ int main(int count, char **words) {
 """
 
 
+CPU = Path("/proc/cpuinfo").read_text(errors="replace") if sys.platform == "linux" else ""
+
+
 @unittest.skipIf(missing("cc"), "requires a C compiler")
 class Quiet(Case):
+    @unittest.skipIf("VirtualApple" in CPU, "Apple's emulator crashes this program on its own, also without Proof Harness")
     def test_signals_threads_and_forks_see_no_difference(self):
         def prepare(root):
             (root / "src/k").write_text("1")
