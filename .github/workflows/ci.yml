@@ -56,6 +56,16 @@ jobs:
           cp examples/price/fee.rf "$RUNNER_TEMP"
           code=0; ph prove "$RUNNER_TEMP/fee.rf" --call "$RUNNER_TEMP/shop.py:fee" || code=$?
           test "$code" = 1
+      # A new macOS machine still has its own work to do, and the gate refuses a busy one.
+      - name: Wait up to ten minutes for a quiet machine
+        run: |
+          python3 - <<'END'
+          import os, time
+          end = time.monotonic() + 600
+          while os.getloadavg()[0] > 5 * os.cpu_count() and time.monotonic() < end:
+              time.sleep(5)
+          print(f"{os.getloadavg()[0]:.0f} programs want {os.cpu_count()} processors")
+          END
       - name: Run the gate's quick parts
         run: >
           ./ph gate --allow-missing ${{ matrix.parts }}
